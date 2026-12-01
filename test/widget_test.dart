@@ -20,6 +20,8 @@ import 'package:noteeryk/widgets/ocr_highlight_sheet.dart';
 import 'package:noteeryk/widgets/quick_check_sheet.dart';
 import 'package:noteeryk/widgets/weak_point_input_sheet.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:webview_flutter/webview_flutter.dart' show WebViewWidget;
+import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 void main() {
   _quickCheckTests();
@@ -474,16 +476,12 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    final messenger = tester.binding.defaultBinaryMessenger;
-    const launcherChannel = MethodChannel('plugins.flutter.io/url_launcher');
-    final launches = <MethodCall>[];
-    messenger.setMockMethodCallHandler(launcherChannel, (call) async {
-      launches.add(call);
-      return launches.length == 2;
-    });
-    addTearDown(() {
-      messenger.setMockMethodCallHandler(launcherChannel, null);
-    });
+    final previousPlatform = WebViewPlatform.instance;
+    final webView = _MaziiTestPlatform();
+    WebViewPlatform.instance = webView;
+    if (previousPlatform != null) {
+      addTearDown(() => WebViewPlatform.instance = previousPlatform);
+    }
 
     final state = _stateWithNotebook()..autoSave = false;
     addTearDown(state.dispose);
@@ -504,15 +502,26 @@ void main() {
     await tester.tap(mazii);
     await tester.pumpAndSettle();
 
-    expect(launches.map((call) => call.method), ['launch', 'launch']);
-    for (final call in launches) {
-      expect(
-        call.arguments['url'],
-        'https://mazii.net/vi-VN/search/word/javi/%E5%A4%A7%E6%8E%83%E9%99%A4',
-      );
-    }
-    expect(launches.first.arguments['useWebView'], isTrue);
-    expect(launches.last.arguments['useWebView'], isFalse);
+    final embedded = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(WebViewWidget),
+    );
+    expect(embedded, findsOneWidget);
+    expect(tester.getSize(embedded).width, 500);
+    expect(tester.getSize(embedded).height, lessThan(550));
+    const expected =
+        'https://mazii.net/vi-VN/search/word/javi/%E5%A4%A7%E6%8E%83%E9%99%A4';
+    expect(webView.requests, [Uri.parse(expected)]);
+    expect(find.text('Không tải được kết quả Mazii.'), findsOneWidget);
+
+    await tester.tap(find.text('Tải lại'));
+    await tester.pumpAndSettle();
+    expect(webView.requests, [Uri.parse(expected), Uri.parse(expected)]);
+    expect(find.text('Không tải được kết quả Mazii.'), findsNothing);
+    await tester.tap(find.byTooltip('Đóng Mazii'));
+    await tester.pumpAndSettle();
+    expect(embedded, findsNothing);
+    expect(find.text('大掃除'), findsOneWidget);
   });
 
   testWidgets('hỏi thêm hiện ngay và giữ lời giải cùng các lượt hỏi đáp', (
@@ -1993,6 +2002,92 @@ Future<void> _pumpOcrResult(WidgetTester tester, Finder result) async {
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
   }
+}
+
+class _MaziiTestPlatform extends WebViewPlatform {
+  final requests = <Uri>[];
+
+  @override
+  PlatformWebViewController createPlatformWebViewController(
+    PlatformWebViewControllerCreationParams params,
+  ) => _MaziiTestController(params, requests);
+
+  @override
+  PlatformNavigationDelegate createPlatformNavigationDelegate(
+    PlatformNavigationDelegateCreationParams params,
+  ) => _MaziiTestNavigation(params);
+
+  @override
+  PlatformWebViewWidget createPlatformWebViewWidget(
+    PlatformWebViewWidgetCreationParams params,
+  ) => _MaziiTestWebView(params);
+}
+
+class _MaziiTestController extends PlatformWebViewController {
+  _MaziiTestController(super.params, this.requests) : super.implementation();
+
+  final List<Uri> requests;
+  late _MaziiTestNavigation _navigation;
+
+  @override
+  Future<void> setJavaScriptMode(JavaScriptMode mode) async {}
+
+  @override
+  Future<void> setPlatformNavigationDelegate(
+    PlatformNavigationDelegate delegate,
+  ) async {
+    _navigation = delegate as _MaziiTestNavigation;
+  }
+
+  @override
+  Future<void> loadRequest(LoadRequestParams params) async {
+    requests.add(params.uri);
+    _navigation.started(params.uri.toString());
+    if (requests.length == 1) {
+      _navigation.httpError(
+        HttpResponseError(
+          response: WebResourceResponse(uri: params.uri, statusCode: 503),
+        ),
+      );
+      return;
+    }
+    _navigation.finished(params.uri.toString());
+  }
+}
+
+class _MaziiTestNavigation extends PlatformNavigationDelegate {
+  _MaziiTestNavigation(super.params) : super.implementation();
+
+  late PageEventCallback started;
+  late PageEventCallback finished;
+  late HttpResponseErrorCallback httpError;
+
+  @override
+  Future<void> setOnPageStarted(PageEventCallback callback) async =>
+      started = callback;
+
+  @override
+  Future<void> setOnPageFinished(PageEventCallback callback) async =>
+      finished = callback;
+
+  @override
+  Future<void> setOnHttpError(HttpResponseErrorCallback callback) async =>
+      httpError = callback;
+
+  @override
+  Future<void> setOnNavigationRequest(
+    NavigationRequestCallback callback,
+  ) async {}
+
+  @override
+  Future<void> setOnWebResourceError(WebResourceErrorCallback callback) async {}
+}
+
+class _MaziiTestWebView extends PlatformWebViewWidget {
+  _MaziiTestWebView(super.params) : super.implementation();
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
 }
 
 class _CropTestPathProvider extends PathProviderPlatform {
