@@ -729,8 +729,7 @@ class _StructuredOutputSpec {
   final Map<String, dynamic> schema;
 }
 
-/// Chiến lược giải cho từng dạng đề JLPT, dùng chung cho Kiểm tra nhanh,
-/// Giải thích và Điểm yếu để mọi luồng AI xử lý đề giống nhau.
+/// Chiến lược giải đề JLPT dùng chung cho Kiểm tra nhanh và Điểm yếu.
 const jlptQuestionTypeGuide = '''
 Nhận dạng dạng đề JLPT (questionType) của từng câu rồi giải theo đúng chiến lược:
 - 漢字読み: chọn cách đọc của từ gạch chân. Kiểm tra âm On/Kun, trường âm (う/ー), âm ngắt っ, âm đục/bán đục, âm ghép ゃゅょ — đây là các bẫy chính. Điểm yếu là chính từ đó với cách đọc chuẩn.
@@ -746,6 +745,21 @@ Nhận dạng dạng đề JLPT (questionType) của từng câu rồi giải th
 - 統合理解・主張理解: so sánh quan điểm A/B hoặc chủ trương của tác giả; chú ý câu cuối đoạn và các từ しかし, つまり, むしろ.
 - 情報検索: đối chiếu từng điều kiện trong câu hỏi với bảng/thông báo rồi loại dần.
 - その他: câu không thuộc các dạng trên.''';
+
+const _jlptExplanationGuide = '''
+Nhận dạng questionType của từng câu và chỉ ghi các thông tin sau. Khi cần ghi đáp án, ghi nhãn và nội dung ngắn, trừ khi dạng đề yêu cầu cách ghi khác. Dùng tối đa một câu ngắn cho mỗi reason.
+- 漢字読み: answer chỉ ghi cách đọc đúng bằng kana của từ được hỏi. Để explanation rỗng và choices là [].
+- 表記: answer chỉ ghi Kanji đúng. Trong choices, chỉ liệt kê các phương án còn lại nếu chúng có Kanji hoặc có thể xác định chắc cách viết Kanji. reason ghi chữ Kanji tương ứng. Để explanation rỗng.
+- 語形成: ghi đáp án và giải thích ngắn nghĩa hoặc cách ghép tiền tố/hậu tố.
+- 文脈規定: ghi đáp án. Nêu nghĩa ngắn của từng lựa chọn trong reason. Với lựa chọn sai, ghi thêm từ hoặc cụm từ phù hợp để điền vào câu.
+- 言い換え類義: ghi đáp án, nghĩa của từ/cụm được hỏi trong explanation và nghĩa ngắn của từng lựa chọn trong reason.
+- 用法: ghi đáp án và nghĩa của từ được hỏi trong explanation. Nêu nghĩa hoặc cách hiểu ngắn theo từng câu trong reason. Với câu sai, ghi thêm từ hoặc cụm từ nên dùng thay trong chính câu đó nếu xác định được.
+- 文法形式の判断: ghi đáp án. Trong explanation, nêu cách nối và cách dùng của mẫu đúng trong câu. Với mỗi mẫu sai, nêu ngắn điểm khác về cách nối hoặc cách dùng trong reason.
+- 文の組み立て: answer ghi số và nội dung mảnh ở ô ★. Trong explanation, ghi thứ tự các mảnh, câu hoàn chỉnh và một câu ngắn giải thích các mảnh nối với nhau thế nào (ví dụ dựa vào trợ từ hoặc cách nối của mẫu). Để choices là [].
+- 文章の文法: ghi đáp án và nghĩa ngắn của từng lựa chọn trong reason. Để explanation rỗng.
+- 内容理解, 統合理解・主張理解: trong explanation, chỉ ghi đoạn hoặc câu chứa gợi ý và nghĩa ngắn của phần gợi ý. Nếu không rõ số đoạn, định vị bằng vài chữ đầu của câu. Để answer rỗng và choices là [].
+- 情報検索: trong explanation, chỉ ghi mục hoặc dòng có gợi ý trong bảng/thông báo và nghĩa ngắn của phần đó. Để answer rỗng và choices là [].
+- その他: ghi đáp án và một ý ngắn giúp hiểu câu hỏi.''';
 
 /// Dạng chuẩn của tiêu đề điểm yếu theo từ loại, dùng chung khi tạo mới và
 /// khi chuẩn hóa để hai luồng cho ra cùng một tiêu đề (và so trùng được).
@@ -1122,33 +1136,47 @@ class OpenRouterService {
     AiTask.explain => _StructuredOutputSpec(
       'explanation_result',
       _objectSchema({
-        'meaning': _stringProperty('Nghĩa tổng quát của nội dung tiếng Nhật.'),
-        'structures':
-            _objectArrayProperty('Tối đa ba cấu trúc ngữ pháp chính.', {
-              'pattern': _stringProperty('Mẫu hoặc cấu trúc ngữ pháp.'),
-              'meaning': _stringProperty('Nghĩa ngắn của cấu trúc.'),
-              'usage': _stringProperty('Cách dùng hoặc cách kết hợp.'),
-            }),
+        'meaning': _stringProperty(
+          'Nghĩa tổng quát của nội dung tiếng Nhật. Để rỗng khi có đề bài.',
+        ),
+        'structures': _objectArrayProperty(
+          'Tối đa 3 cấu trúc chính mỗi câu, tổng tối đa 8. Để mảng rỗng khi có đề bài.',
+          {
+            'pattern': _stringProperty('Mẫu hoặc cấu trúc ngữ pháp.'),
+            'meaning': _stringProperty('Nghĩa ngắn của cấu trúc.'),
+            'usage': _stringProperty('Cách dùng hoặc cách kết hợp.'),
+          },
+        ),
         'segments': _objectArrayProperty(
-          'Tối đa sáu đoạn dùng để tách và giải nghĩa câu.',
+          'Tối đa 10 cụm dùng để tách và giải nghĩa câu. Để mảng rỗng khi có đề bài.',
           {
             'japanese': _stringProperty('Đoạn tiếng Nhật nguyên văn.'),
             'meaning': _stringProperty('Nghĩa của đoạn bằng ngôn ngữ yêu cầu.'),
           },
         ),
         'questions': _objectArrayProperty(
-          'Mỗi câu hỏi trắc nghiệm trong vùng chọn là một mục riêng; để mảng rỗng nếu không có câu hỏi.',
+          'Mỗi câu hỏi trong vùng chọn là một mục riêng. Để mảng rỗng nếu không có câu hỏi.',
           {
             'label': _stringProperty('Số câu, ví dụ 1 hoặc 問3.'),
             'questionType': _questionTypeProperty(),
-            'answer': _stringProperty('Đáp án đúng kèm nội dung lựa chọn.'),
-            'choices': _objectArrayProperty('Phân tích từng lựa chọn.', {
-              'label': _stringProperty('Nhãn lựa chọn, ví dụ 1 hoặc A.'),
-              'correct': _booleanProperty(
-                'Lựa chọn này có phải đáp án đúng không.',
-              ),
-              'reason': _stringProperty('Lý do ngắn vì sao đúng hoặc sai.'),
-            }),
+            'answer': _stringProperty(
+              'Đáp án theo hướng dẫn của dạng đề. Để rỗng nếu chỉ cần gợi ý đọc hiểu.',
+            ),
+            'explanation': _stringProperty(
+              'Thông tin ngắn cho cả câu hỏi theo dạng đề, ví dụ cách dùng mẫu, thứ tự ghép câu hoặc vị trí và nghĩa của gợi ý đọc hiểu. Để rỗng nếu không cần.',
+            ),
+            'choices': _objectArrayProperty(
+              'Chỉ liệt kê các lựa chọn cần chú thích, theo thứ tự đề. Để mảng rỗng nếu không cần.',
+              {
+                'label': _stringProperty('Nhãn lựa chọn, ví dụ 1 hoặc A.'),
+                'correct': _booleanProperty(
+                  'Lựa chọn này có phải đáp án đúng không.',
+                ),
+                'reason': _stringProperty(
+                  'Chú thích ngắn theo dạng đề, ví dụ nghĩa, chữ Kanji hoặc từ nên dùng thay.',
+                ),
+              },
+            ),
           },
         ),
         'warning': _stringProperty(
@@ -2134,11 +2162,10 @@ Giữ tên riêng; nuance tối đa 1 câu. $translationInstruction''',
       AiTask.explain =>
         '''
 Nhiệm vụ: giải thích tiếng Nhật bằng $language ở độ khó phù hợp $jlpt.
-Chọn tối đa 3 cấu trúc chính cho mỗi câu (tổng tối đa 8) và tối đa 10 đoạn tách câu.
-Với một câu hoàn chỉnh, meaning, structures và segments đều bắt buộc có nội dung; không được chỉ trả meaning. Mỗi cấu trúc phải có pattern, meaning và usage. Mỗi đoạn phải giữ nguyên japanese rồi mới giải nghĩa.
-Nếu nội dung là đề có câu hỏi và lựa chọn: mỗi câu hỏi là một mục trong questions, xác định questionType, đáp án đúng rồi giải thích thật đơn giản vì sao đúng và vì sao từng lựa chọn còn lại sai (mỗi reason tối đa 2 câu). Nếu không có câu hỏi, trả questions là [].
+Với đề bài, chỉ trả nội dung cần thiết trong questions. Để meaning là chuỗi rỗng và structures, segments là []. Viết dễ hiểu, không lặp lại đề, đáp án hoặc lý do đã nêu.
+Với nội dung thông thường không có câu hỏi, trả questions là []. Với câu hoàn chỉnh, ghi đủ meaning, structures và segments. Chọn tối đa 3 cấu trúc chính mỗi câu (tổng tối đa 8) và tối đa 10 cụm tách câu. Mỗi cấu trúc có pattern, meaning và usage. Mỗi cụm giữ nguyên japanese rồi mới giải nghĩa.
 $multiQuestionGuide
-$jlptQuestionTypeGuide''',
+$_jlptExplanationGuide''',
       AiTask.solve =>
         '''
 Nhiệm vụ: giải từng câu bằng $language, phù hợp $jlpt. Đánh dấu đúng một lựa chọn đúng, giải thích vì sao đúng và vì sao từng lựa chọn còn lại không phù hợp.
@@ -2414,6 +2441,15 @@ Chỉ tra đúng từ/cụm từ người dùng đã khoanh. Nếu có nhiều c
   }
 
   String _formatExplanation(Map<String, dynamic> data) {
+    final questions = data['questions'];
+    if (questions is List && questions.whereType<Map>().isNotEmpty) {
+      final buffer = StringBuffer();
+      for (final item in questions.whereType<Map>()) {
+        _writeQuestion(buffer, Map<String, dynamic>.from(item), concise: true);
+      }
+      return buffer.toString().trim();
+    }
+
     final meaning = _firstText(data, const [
       'meaning',
       'summary',
@@ -2470,14 +2506,6 @@ Chỉ tra đúng từ/cụm từ người dùng đã khoanh. Nếu có nhiều c
         itemMeaning,
       ].where((value) => value.isNotEmpty).join(' → ');
       if (line.isNotEmpty) buffer.write('\n$line');
-    }
-    final questions = data['questions'];
-    if (questions is List && questions.whereType<Map>().isNotEmpty) {
-      buffer.write('\n\nĐáp án từng câu');
-      for (final item in questions.whereType<Map>()) {
-        _writeQuestion(buffer, Map<String, dynamic>.from(item));
-      }
-      return buffer.toString();
     }
     final choices = _firstItems(data, const [
       'choiceAnalysis',
@@ -2565,7 +2593,11 @@ Chỉ tra đúng từ/cụm từ người dùng đã khoanh. Nếu có nhiều c
   }
 
   /// Một câu hỏi: "Câu 2 · 文脈規定 — Đáp án: 3" rồi từng lựa chọn.
-  void _writeQuestion(StringBuffer buffer, Map<String, dynamic> item) {
+  void _writeQuestion(
+    StringBuffer buffer,
+    Map<String, dynamic> item, {
+    bool concise = false,
+  }) {
     final label = _firstText(item, const ['label']);
     final type = _firstText(item, const ['questionType']);
     final heading = [
@@ -2574,8 +2606,10 @@ Chỉ tra đúng từ/cụm từ người dùng đã khoanh. Nếu có nhiều c
         '${jlptQuestionTypeFrom(type).label} ($type)',
     ].join(' · ');
     final question = QuickCheckQuestion.fromJson(item);
-    final answer = question.choices.isEmpty
-        ? _firstText(item, const ['answer'])
+    final explicitAnswer = _firstText(item, const ['answer']);
+    final answer =
+        question.choices.isEmpty || (concise && explicitAnswer.isNotEmpty)
+        ? explicitAnswer
         : question.correctText;
     buffer.write('\n\n$heading');
     if (answer.isNotEmpty) buffer.write('\nĐáp án: $answer');
@@ -2588,6 +2622,7 @@ Chỉ tra đúng từ/cụm từ người dùng đã khoanh. Nếu có nhiều c
         final choiceLabel = _firstText(choice, const ['label']);
         final text = _firstText(choice, const ['text']);
         final reason = _firstText(choice, const ['reason']);
+        if (concise && reason.isEmpty) continue;
         final mark = _isTrue(choice['correct']) ? '✓' : '✗';
         buffer.write(
           '\n$mark ${[choiceLabel, text].where((part) => part.isNotEmpty).join('. ')}'

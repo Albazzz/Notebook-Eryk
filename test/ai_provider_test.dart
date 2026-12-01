@@ -186,6 +186,94 @@ void main() {
     expect(fast['max_completion_tokens'], 2500);
   });
 
+  test('AI Giải thích trả kết quả ngắn theo dạng đề JLPT', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <Map<String, dynamic>>[];
+    server.listen((request) async {
+      requests.add(
+        jsonDecode(await utf8.decoder.bind(request).join())
+            as Map<String, dynamic>,
+      );
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': jsonEncode({
+                  'meaning': 'Nghĩa tổng quát thừa',
+                  'structures': [],
+                  'segments': [],
+                  'questions': [
+                    {
+                      'label': '1',
+                      'questionType': '漢字読み',
+                      'answer': 'じゅんび',
+                      'explanation': '',
+                      'choices': [],
+                    },
+                    {
+                      'label': '2',
+                      'questionType': '文脈規定',
+                      'answer': '2. 注意',
+                      'explanation': '',
+                      'choices': [
+                        {'label': '2', 'correct': true, 'reason': 'Chú ý.'},
+                      ],
+                    },
+                    {
+                      'label': '3',
+                      'questionType': '文の組み立て',
+                      'answer': '3. に',
+                      'explanation': '2 → 1 → 3 → 4\n東京に行きます。\nに chỉ nơi đến.',
+                      'choices': [],
+                    },
+                    {
+                      'label': '4',
+                      'questionType': '内容理解',
+                      'answer': '',
+                      'explanation': 'Đoạn 2, câu đầu. Cửa hàng đóng thứ Hai.',
+                      'choices': [],
+                    },
+                  ],
+                  'warning': '',
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+
+    final formatted = await HttpOverrides.runWithHttpOverrides(() async {
+      final service = OpenRouterService();
+      addTearDown(service.dispose);
+      return service.complete(
+        apiKey: 'test-key',
+        modelId: 'test/explain',
+        task: AiTask.explain,
+        text: '問1 準備…',
+        jlpt: 'N3',
+        language: 'Tiếng Việt',
+      );
+    }, _RedirectingHttpOverrides(server.port, []));
+
+    final messages = requests.single['messages'] as List<dynamic>;
+    expect(messages.first['content'], contains('answer chỉ ghi cách đọc đúng'));
+    expect(
+      messages.first['content'],
+      contains('từ hoặc cụm từ phù hợp để điền vào câu'),
+    );
+    expect(messages.first['content'], contains('và nghĩa ngắn của phần gợi ý'));
+    expect(formatted, contains('Đáp án: じゅんび'));
+    expect(formatted, contains('Đáp án: 2. 注意'));
+    expect(formatted, contains('2 → 1 → 3 → 4\n東京に行きます。\nに chỉ nơi đến.'));
+    expect(formatted.split('Câu 4').last, contains('Đoạn 2, câu đầu.'));
+    expect(formatted.split('Câu 4').last, isNot(contains('Đáp án:')));
+    expect(formatted, isNot(contains('Nghĩa tổng quát thừa')));
+  });
+
   test(
     'AI follow-up sends the question and prior explanation as context',
     () async {
