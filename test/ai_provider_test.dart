@@ -11,7 +11,7 @@ import 'package:noteeryk/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('AI settings allow selecting Vercel and entering its key', (
+  testWidgets('AI settings apply and save the Vercel fast preset', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1024, 768);
@@ -37,6 +37,32 @@ void main() {
     expect(find.text('AI qua Vercel AI Gateway'), findsOneWidget);
     expect(find.text('VERCEL AI GATEWAY API KEY'), findsOneWidget);
     expect(find.textContaining(AiProvider.vercel.keyUrl), findsOneWidget);
+    state.setModelFor(
+      AiModelSlot.translate,
+      const OpenRouterModel(
+        id: 'test/custom',
+        name: 'Custom model',
+        contextLength: 0,
+        vision: false,
+        free: false,
+      ),
+    );
+    await state.setReasoningEffort(AiReasoningEffort.high);
+    final preset = find.text('Dùng GPT-5.2 · Nhanh');
+    await tester.ensureVisible(preset);
+    await tester.tap(preset);
+    await tester.pumpAndSettle();
+
+    expect(state.modelIds, {
+      for (final slot in AiModelSlot.values) slot: 'openai/gpt-5.2',
+    });
+    expect(state.reasoningEffort, AiReasoningEffort.low);
+    expect(state.useAiVision, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('aiReasoningEffort_vercel'), 'low');
+    expect(jsonDecode(prefs.getString('ai_model_ids_vercel')!), {
+      for (final slot in AiModelSlot.values) slot.name: 'openai/gpt-5.2',
+    });
     expect(tester.takeException(), isNull);
   });
 
@@ -133,6 +159,7 @@ void main() {
       modelId: 'google/gemini-3.8-flash',
     );
     expect(payload.containsKey('provider'), isFalse);
+    expect(payload.containsKey('providerOptions'), isFalse);
     expect(payload.containsKey('plugins'), isFalse);
     expect(payload['reasoning'], {'effort': 'medium', 'exclude': true});
     expect((payload['response_format'] as Map)['type'], 'json_schema');
@@ -146,6 +173,17 @@ void main() {
       jsonObjectOnly: true,
     );
     expect(fallback['response_format'], {'type': 'json_object'});
+
+    service.reasoningEffort = AiReasoningEffort.low;
+    final fast = service.chatPayloadForTesting(
+      modelId: AppState.vercelFastModel.id,
+    );
+    expect(fast['reasoning'], {'effort': 'low', 'exclude': true});
+    expect(fast['providerOptions'], {
+      'gateway': {'sort': 'ttft'},
+    });
+    expect(fast.containsKey('temperature'), isFalse);
+    expect(fast['max_completion_tokens'], 2500);
   });
 
   test(

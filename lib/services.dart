@@ -866,6 +866,11 @@ class OpenRouterService {
         // Route short interactive tasks to the provider answering fastest.
         if (preferLatency) 'sort': 'latency',
       },
+    if (provider == AiProvider.vercel &&
+        reasoningEffort == AiReasoningEffort.low)
+      'providerOptions': {
+        'gateway': {'sort': 'ttft'},
+      },
     'response_format': jsonObjectOnly
         ? {'type': 'json_object'}
         : {

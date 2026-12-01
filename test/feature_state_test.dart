@@ -1259,6 +1259,7 @@ void main() {
     expect(state.aiProvider, AiProvider.openRouter);
     expect(state.apiKey, 'openrouter-test-key');
     expect(state.modelIds[AiModelSlot.translate], AppState.defaultAiModelId);
+    await state.setReasoningEffort(AiReasoningEffort.medium);
 
     await state.setAiProvider(AiProvider.gemini);
     expect(state.aiService.provider, AiProvider.gemini);
@@ -1270,7 +1271,9 @@ void main() {
     await state.setAiProvider(AiProvider.vercel);
     expect(state.aiService.provider, AiProvider.vercel);
     expect(state.hasApiKey, isFalse);
-    expect(state.modelIds[AiModelSlot.translate], AppState.defaultAiModelId);
+    expect(state.modelIds.values.toSet(), {AppState.vercelFastModel.id});
+    expect(state.reasoningEffort, AiReasoningEffort.low);
+    await state.setReasoningEffort(AiReasoningEffort.high);
     const vercelModel = OpenRouterModel(
       id: 'anthropic/claude-sonnet-4.6',
       name: 'Claude Sonnet 4.6',
@@ -1288,9 +1291,11 @@ void main() {
     expect(reloaded.aiProvider, AiProvider.vercel);
     expect(reloaded.apiKey, 'vercel-test-key');
     expect(reloaded.modelIds[AiModelSlot.translate], vercelModel.id);
+    expect(reloaded.aiService.reasoningEffort, AiReasoningEffort.high);
 
     await state.setAiProvider(AiProvider.openRouter);
     expect(state.apiKey, 'openrouter-test-key');
+    expect(state.reasoningEffort, AiReasoningEffort.medium);
     expect(
       state.modelIds[AiModelSlot.dictionary],
       AppState.defaultDictionaryModelId,

@@ -33,6 +33,14 @@ class AppState extends ChangeNotifier {
   static const defaultGeminiModelId = 'gemini-3.8-flash';
   static const defaultGeminiModelName = 'Gemini 3.8 Flash';
 
+  static const vercelFastModel = OpenRouterModel(
+    id: 'openai/gpt-5.2',
+    name: 'GPT-5.2',
+    contextLength: 400000,
+    vision: true,
+    free: false,
+  );
+
   static ({String id, String name}) defaultModelFor(AiModelSlot slot) =>
       slot == AiModelSlot.dictionary
       ? (id: defaultDictionaryModelId, name: defaultDictionaryModelName)
@@ -257,11 +265,6 @@ class AppState extends ChangeNotifier {
       (style) => style.name == prefs.getString('translationStyle'),
       orElse: () => TranslationStyle.balanced,
     );
-    reasoningEffort = AiReasoningEffort.values.firstWhere(
-      (effort) => effort.name == prefs.getString('aiReasoningEffort'),
-      orElse: () => AiReasoningEffort.high,
-    );
-    aiService.reasoningEffort = reasoningEffort;
     showOcrInAiResults = prefs.getBool('showOcrInAiResults') ?? false;
     weaknessHighlightMode = prefs.getBool('weaknessHighlightMode') ?? true;
     flashcardFrontFields = _loadFlashcardFields(prefs, 'flashcardFrontFields', {
@@ -277,6 +280,7 @@ class AppState extends ChangeNotifier {
       orElse: () => AiProvider.openRouter,
     );
     aiService.provider = aiProvider;
+    _loadReasoningEffort(prefs);
     _loadSelectedModel(prefs);
     useAiVision = prefs.getBool('useAiVision') ?? false;
     final savedToolbarTools = prefs.getStringList('editorToolbarTools');
@@ -2677,11 +2681,27 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setReasoningEffort(AiReasoningEffort value) async {
+    final key = _reasoningEffortKey;
     reasoningEffort = value;
     aiService.reasoningEffort = value;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('aiReasoningEffort', value.name);
+    await prefs.setString(key, value.name);
+  }
+
+  String get _reasoningEffortKey => aiProvider == AiProvider.vercel
+      ? _providerKey('aiReasoningEffort')
+      : 'aiReasoningEffort';
+
+  void _loadReasoningEffort(SharedPreferences prefs) {
+    final saved = prefs.getString(_reasoningEffortKey);
+    reasoningEffort = AiReasoningEffort.values.firstWhere(
+      (effort) => effort.name == saved,
+      orElse: () => aiProvider == AiProvider.vercel
+          ? AiReasoningEffort.low
+          : AiReasoningEffort.high,
+    );
+    aiService.reasoningEffort = reasoningEffort;
   }
 
   void updateWeakPoint(WeakPoint weakPoint) {
@@ -3221,9 +3241,17 @@ class AppState extends ChangeNotifier {
   };
 
   ({String id, String name}) _providerDefault(AiModelSlot slot) =>
-      aiProvider == AiProvider.gemini
-      ? (id: defaultGeminiModelId, name: defaultGeminiModelName)
-      : defaultModelFor(slot);
+      switch (aiProvider) {
+        AiProvider.gemini => (
+          id: defaultGeminiModelId,
+          name: defaultGeminiModelName,
+        ),
+        AiProvider.vercel => (
+          id: vercelFastModel.id,
+          name: vercelFastModel.name,
+        ),
+        AiProvider.openRouter => defaultModelFor(slot),
+      };
 
   void _loadSelectedModel(SharedPreferences prefs) {
     final fallback = _providerDefault(AiModelSlot.translate);
@@ -3245,8 +3273,7 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Đổi nhà cung cấp AI: lưu cấu hình bên cũ rồi nạp key và model của bên
-  /// mới (lần đầu dùng Gemini thì mọi chức năng mặc định Gemini 3.8 Flash).
+  /// Đổi nhà cung cấp AI: lưu cấu hình bên cũ rồi nạp key và model của bên mới.
   Future<void> setAiProvider(AiProvider provider) async {
     if (provider == aiProvider) return;
     await saveAiSettings(key: '');
@@ -3254,6 +3281,7 @@ class AppState extends ChangeNotifier {
     aiService.provider = provider;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('aiProvider', provider.name);
+    _loadReasoningEffort(prefs);
     _loadSelectedModel(prefs);
     _loadModelAssignments(prefs);
     _apiKey = await _readApiKey();

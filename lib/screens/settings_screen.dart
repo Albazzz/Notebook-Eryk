@@ -459,6 +459,7 @@ class _AiSettingsState extends State<_AiSettings> {
   bool replacing = false;
   bool testing = false;
   bool tested = false;
+  bool applyingVercelPreset = false;
   AiModelSlot activeSlot = AiModelSlot.translate;
   String? error;
   String modelSearch = '';
@@ -539,7 +540,7 @@ class _AiSettingsState extends State<_AiSettings> {
                   ),
                 ],
                 selected: {provider},
-                onSelectionChanged: testing
+                onSelectionChanged: testing || applyingVercelPreset
                     ? null
                     : (values) async {
                         await widget.state.setAiProvider(values.first);
@@ -672,7 +673,9 @@ class _AiSettingsState extends State<_AiSettings> {
               ],
               const SizedBox(height: 14),
               OutlinedButton.icon(
-                onPressed: testing ? null : _testConnection,
+                onPressed: testing || applyingVercelPreset
+                    ? null
+                    : _testConnection,
                 icon: testing
                     ? const SizedBox(
                         width: 18,
@@ -690,10 +693,28 @@ class _AiSettingsState extends State<_AiSettings> {
                 style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
               ),
               const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: _showBulkModelDialog,
-                icon: const Icon(Icons.playlist_add_check_rounded),
-                label: const Text('Gán nhanh một model cho nhiều chức năng'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (provider == AiProvider.vercel)
+                    FilledButton.tonalIcon(
+                      onPressed: testing || applyingVercelPreset
+                          ? null
+                          : _applyVercelFastPreset,
+                      icon: const Icon(Icons.speed_rounded),
+                      label: const Text('Dùng GPT-5.2 · Nhanh'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: applyingVercelPreset
+                        ? null
+                        : _showBulkModelDialog,
+                    icon: const Icon(Icons.playlist_add_check_rounded),
+                    label: const Text(
+                      'Gán nhanh một model cho nhiều chức năng',
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               ...AiModelSlot.values.map(
@@ -1096,6 +1117,28 @@ class _AiSettingsState extends State<_AiSettings> {
         },
       ),
     );
+  }
+
+  Future<void> _applyVercelFastPreset() async {
+    final state = widget.state;
+    setState(() => applyingVercelPreset = true);
+    try {
+      state.setModelForSlots(AiModelSlot.values, AppState.vercelFastModel);
+      await state.setReasoningEffort(AiReasoningEffort.low);
+      await state.saveAiSettings(key: '');
+      if (mounted) {
+        showAppSnack(
+          context,
+          'Đã gán GPT-5.2 cho 6 chức năng và chọn mức Nhanh',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        showAppSnack(context, 'Chưa lưu được cấu hình Vercel. Hãy thử lại.');
+      }
+    } finally {
+      if (mounted) setState(() => applyingVercelPreset = false);
+    }
   }
 
   Future<void> _showBulkModelDialog() async {
