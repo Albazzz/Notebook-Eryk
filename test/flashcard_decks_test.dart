@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,8 +7,8 @@ import 'package:noteeryk/app_state.dart';
 import 'package:noteeryk/flashcard_decks.dart';
 import 'package:noteeryk/models.dart';
 import 'package:noteeryk/screens/deck_library_screen.dart';
-import 'package:noteeryk/screens/quiz_screen.dart';
 import 'package:noteeryk/widgets/paged_point_picker.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 WeakPoint _word(
@@ -162,38 +163,35 @@ void main() {
     expect(state.pointsForDeck(decks.first).map((p) => p.id), ['b']);
   });
 
-  testWidgets('quiz grades answers and records the session', (tester) async {
+  testWidgets('quiz saves each answer and resumes the same questions', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1180, 820);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     SharedPreferences.setMockInitialValues({'autoSave': false});
-    final state = AppState()..autoSave = false;
+    final state = AppState()
+      ..autoSave = false
+      ..quizAskFields = {QuizField.meaning}
+      ..quizAnswerField = QuizField.reading;
     addTearDown(state.dispose);
     state.weakPoints = List.of(_words);
     final deck = state.createDeck('Bộ N2', _words.take(4));
 
     await tester.pumpWidget(
       MaterialApp(
-        home: QuizScreen(
-          state: state,
-          deck: deck,
-          ask: {QuizField.meaning},
-          answer: QuizField.reading,
-        ),
+        home: DeckDetailScreen(state: state, deck: deck),
       ),
     );
+    await tester.tap(find.text('Quiz'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bắt đầu 4 câu'));
+    await tester.pumpAndSettle();
     expect(find.text('Chọn đáp án đúng · Cách đọc'), findsOneWidget);
     expect(find.text('1/4'), findsOneWidget);
 
     // A correct answer no longer jumps to the next question by itself.
-    final first = buildQuiz(
-      _words.take(4).toList(),
-      ask: {QuizField.meaning},
-      answer: QuizField.reading,
-      shuffle: false,
-    );
-    expect(first, isNotEmpty);
     final prompt = tester
         .widgetList<Text>(find.byType(Text))
         .map((text) => text.data)
@@ -206,19 +204,49 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     expect(find.text('1/4'), findsOneWidget);
     expect(find.textContaining('Chính xác'), findsOneWidget);
-    await tester.tap(find.text('Tiếp tục'));
-    await tester.pump();
+    final session = deck.sessions.single;
+    expect(session.correct, 1);
+    expect(session.total, 1);
+    final nextQuestion = session.quiz!.questions[1];
+
+    // Leave before tapping Continue. The answered question stays graded, and
+    // the actual prompt and option order survive reopening the route.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tiếp tục Quiz'));
+    await tester.pumpAndSettle();
     expect(find.text('2/4'), findsOneWidget);
+    final promptLines = nextQuestion['promptLines'] as List;
+    expect(
+      find.text((promptLines.first as List).last as String),
+      findsOneWidget,
+    );
+    final options = nextQuestion['options'] as List<String>;
+    for (final (index, option) in options.indexed) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('quiz-option-$index')),
+          matching: find.text(option),
+        ),
+        findsOneWidget,
+      );
+    }
 
     for (var question = 1; question < 4; question++) {
       // Always "don't know", then continue.
       await tester.tap(find.text('Bạn không biết?'));
       await tester.pump();
+      expect(deck.sessions.single.total, question + 1);
+      expect(
+        deck.wrongCounts.values.fold(0, (sum, count) => sum + count),
+        question,
+      );
       await tester.tap(find.text(question == 3 ? 'Xem kết quả' : 'Tiếp tục'));
       await tester.pump();
     }
     expect(find.text('25%'), findsOneWidget);
     expect(deck.sessions.single.total, 4);
+    expect(deck.sessions.single.quiz, isNull);
     expect(deck.wrongCounts.length, 3);
     expect(find.text('Làm lại 3 câu sai'), findsOneWidget);
   });
@@ -233,8 +261,10 @@ void main() {
     SharedPreferences.setMockInitialValues({'autoSave': false});
     final state = AppState()..autoSave = false;
     addTearDown(state.dispose);
-    state.weakPoints = List.of(_words);
-    final deck = state.createDeck('Bộ N2', _words.take(3));
+    state.weakPoints = _words
+        .map((point) => WeakPoint.fromJson(point.toJson()))
+        .toList();
+    final deck = state.createDeck('Bộ N2', state.weakPoints.take(3));
 
     await tester.pumpWidget(
       MaterialApp(
@@ -250,7 +280,115 @@ void main() {
     // No card-selection page: the session starts with the whole deck.
     expect(find.text('Tạo phiên flashcard'), findsNothing);
     expect(find.text('Ôn tập · 1/3'), findsOneWidget);
+
+    await tester.tap(find.text('Chưa nhớ'));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final session = deck.sessions.single;
+    expect(session.total, 1);
+    expect(session.correct, 0);
+    final missedId = session.flashcards!.missedIds.single;
+    expect(deck.wrongCounts, {missedId: 1});
+    expect(
+      state.weakPoints.singleWhere((point) => point.id == missedId).lapses,
+      1,
+    );
+
+    await tester.tap(find.text('Tiếp tục Flashcard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ôn tập · 2/3'), findsOneWidget);
+    final nextId = session.flashcards!.remainingIds.first;
+    expect(
+      find.text(
+        state.weakPoints.singleWhere((point) => point.id == nextId).title,
+      ),
+      findsOneWidget,
+    );
+    for (var index = 0; index < 2; index++) {
+      await tester.tap(find.text('Đã nhớ'));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Đã ôn 3 lượt, quên 1 lượt.'), findsOneWidget);
+    expect(deck.sessions.single.total, 3);
+    expect(deck.sessions.single.flashcards, isNull);
+    expect(deck.wrongCounts, {missedId: 1});
   });
+
+  test(
+    'answer progress and review schedules are committed to the library',
+    () async {
+      SharedPreferences.setMockInitialValues({'autoSave': false});
+      final directory = await Directory.systemTemp.createTemp(
+        'noteeryk_study_',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final originalProvider = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _StudyPathProvider(directory.path);
+      addTearDown(() => PathProviderPlatform.instance = originalProvider);
+
+      final state = AppState();
+      addTearDown(state.dispose);
+      await state.initialize();
+      state.weakPoints = _words
+          .map((point) => WeakPoint.fromJson(point.toJson()))
+          .toList();
+      final deck = state.createDeck('Bộ thử', state.weakPoints);
+      await state.flushPersistence();
+
+      final questions = buildQuiz(state.weakPoints, shuffle: false);
+      final now = DateTime.now();
+      await Future.wait([
+        state.recordDeckSession(
+          deck,
+          DeckSession(
+            at: now,
+            startedAt: now,
+            activity: DeckActivity.quiz,
+            correct: 1,
+            total: 1,
+            quiz: QuizProgress(
+              questions: questions
+                  .map((question) => question.toJson())
+                  .toList(),
+              wrongIndexes: [],
+              ask: {},
+            ),
+          ),
+        ),
+        state.reviewWeakPoint(
+          state.weakPoints.first,
+          ReviewRating.again,
+          session: DeckSession(
+            at: now,
+            startedAt: now,
+            activity: DeckActivity.flashcard,
+            correct: 0,
+            total: 1,
+            flashcards: const FlashcardProgress(
+              remainingIds: ['b', 'c'],
+              missedIds: ['a'],
+              selectionIds: ['a', 'b', 'c'],
+            ),
+          ),
+        ),
+        state.flushPersistence(),
+      ]);
+
+      // A fresh process can read the current file without the preferences mirror.
+      SharedPreferences.setMockInitialValues({'autoSave': false});
+      final reopened = AppState();
+      addTearDown(reopened.dispose);
+      await reopened.initialize();
+      expect(reopened.weakPoints.first.lapses, 1);
+      expect(reopened.standaloneReview?.flashcards?.remainingIds, ['b', 'c']);
+      final savedQuiz = reopened.decks.single.sessions.single;
+      expect(savedQuiz.total, 1);
+      final byId = {for (final point in reopened.weakPoints) point.id: point};
+      final next = QuizQuestion.restore(savedQuiz.quiz!.questions[1], byId)!;
+      expect(next.point.id, questions[1].point.id);
+      expect(next.options, questions[1].options);
+    },
+  );
 
   testWidgets('picker shows 10 items per page and swipes to the next', (
     tester,
@@ -287,4 +425,16 @@ void main() {
     expect(find.text('11–20 / 23'), findsOneWidget);
     expect(find.text('Từ 11'), findsOneWidget);
   });
+}
+
+class _StudyPathProvider extends PathProviderPlatform {
+  _StudyPathProvider(this.path);
+
+  final String path;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => path;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => path;
 }

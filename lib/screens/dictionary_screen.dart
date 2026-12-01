@@ -7,6 +7,7 @@ import '../models.dart';
 import '../services.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/mazii_lookup_button.dart';
 
 class DictionaryScreen extends StatefulWidget {
   const DictionaryScreen({super.key, required this.state});
@@ -98,24 +99,32 @@ class _DictionaryScreenState extends State<DictionaryScreen> {
             ],
           ),
           const SizedBox(height: 20),
-          TextField(
-            controller: _searchController,
-            onChanged: _onSearchChanged,
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              hintText: 'Ví dụ: たべる, 食べる, ăn...',
-              prefixIcon: const Icon(Icons.search_rounded),
-              suffixIcon: _searchController.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: 'Xóa tìm kiếm',
-                      onPressed: () {
-                        _searchController.clear();
-                        _onSearchChanged('');
-                      },
-                      icon: const Icon(Icons.clear_rounded),
-                    ),
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _searchController,
+                  onChanged: _onSearchChanged,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: 'Ví dụ: たべる, 食べる, ăn...',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _searchController.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Xóa tìm kiếm',
+                            onPressed: () {
+                              _searchController.clear();
+                              _onSearchChanged('');
+                            },
+                            icon: const Icon(Icons.clear_rounded),
+                          ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              MaziiLookupButton(query: _searchController.text),
+            ],
           ),
           const SizedBox(height: 18),
           if (_selected != null) ...[

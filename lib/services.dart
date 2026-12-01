@@ -1491,6 +1491,55 @@ class OpenRouterService {
     return formatted;
   }
 
+  Future<String> answerFollowUp({
+    required String apiKey,
+    required String modelId,
+    required String jlpt,
+    required String language,
+    required String source,
+    required String explanation,
+    required List<({String question, String answer})> followUps,
+    required String question,
+  }) async {
+    final normalizedModelId = modelId.trim();
+    if (normalizedModelId.isEmpty) throw ArgumentError('Chưa chọn model AI');
+    final result = await _requestValidatedObject(
+      apiKey: apiKey,
+      modelId: normalizedModelId,
+      instruction:
+          '''
+Bạn là giáo viên tiếng Nhật cho người học $jlpt. Trả lời trực tiếp câu hỏi bổ sung ở trường question.
+Dùng nội dung gốc, lời giải thích và các lượt hỏi đáp trước để hiểu người học đang hỏi về điều gì.
+Nếu người học xin thêm ví dụ, so sánh hoặc cách diễn đạt khác, hãy cung cấp đúng phần đó.
+${answerLanguageRule(language)}''',
+      userContent: jsonEncode({
+        'source': source,
+        'explanation': explanation,
+        'previousTurns': [
+          for (final turn in followUps)
+            {'question': turn.question, 'answer': turn.answer},
+        ],
+        'question': question,
+      }),
+      temperature: .25,
+      maxTokens: 1200,
+      spec: _StructuredOutputSpec(
+        'explanation_follow_up',
+        _objectSchema({
+          'answer': _stringProperty('Câu trả lời cho người học.'),
+        }),
+      ),
+      operation: 'Hỏi thêm AI',
+      effort: _effortFor(AiTask.explain),
+      preferLatency: true,
+    );
+    final answer = (result?['answer'] as String?)?.trim() ?? '';
+    if (answer.isEmpty) {
+      throw const FormatException('AI chưa gửi được câu trả lời.');
+    }
+    return answer;
+  }
+
   /// Tách tất cả điểm yếu có trong một câu hỏi/câu trả lời thành các mục
   /// độc lập để người học duyệt từng mục trước khi lưu. [kinds] rỗng hoặc null
   /// nghĩa là để AI tự phát hiện mọi loại. [learnerContext] mô tả người học đã

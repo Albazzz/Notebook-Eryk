@@ -149,6 +149,66 @@ void main() {
   });
 
   test(
+    'AI follow-up sends the question and prior explanation as context',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requests = <Map<String, dynamic>>[];
+      server.listen((request) async {
+        requests.add(
+          jsonDecode(await utf8.decoder.bind(request).join())
+              as Map<String, dynamic>,
+        );
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode({'answer': 'Thêm một ví dụ.'}),
+                },
+              },
+            ],
+          }),
+        );
+        await request.response.close();
+      });
+
+      final urls = <Uri>[];
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final service = OpenRouterService();
+        addTearDown(service.dispose);
+        final answer = await service.answerFollowUp(
+          apiKey: 'test-key',
+          modelId: 'test/explain',
+          jlpt: 'N3',
+          language: 'Tiếng Việt',
+          source: '勉強します',
+          explanation: 'Giải thích ban đầu.',
+          followUps: [(question: 'Nghĩa là gì?', answer: 'Học.')],
+          question: 'Cho thêm ví dụ.',
+        );
+        expect(answer, 'Thêm một ví dụ.');
+      }, _RedirectingHttpOverrides(server.port, urls));
+
+      final request = requests.single;
+      expect(request['model'], 'test/explain');
+      final messages = request['messages'] as List<dynamic>;
+      expect(
+        messages.first['content'],
+        contains('Trả lời trực tiếp câu hỏi bổ sung'),
+      );
+      expect(jsonDecode(messages.last['content'] as String), {
+        'source': '勉強します',
+        'explanation': 'Giải thích ban đầu.',
+        'previousTurns': [
+          {'question': 'Nghĩa là gì?', 'answer': 'Học.'},
+        ],
+        'question': 'Cho thêm ví dụ.',
+      });
+    },
+  );
+
+  test(
     'Vercel catalog filters non-text models and reads pricing correctly',
     () {
       final models = OpenRouterService.parseVercelModels([

@@ -44,6 +44,7 @@ dependencies:
   pdfx: ^2.11.0
   archive: ^4.0.9
   pdf: ^3.11.3
+  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:

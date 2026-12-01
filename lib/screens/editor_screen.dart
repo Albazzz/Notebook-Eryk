@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:ui';
+import 'dart:ui' as ui show Image;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -20,6 +21,7 @@ import '../services.dart';
 import '../theme.dart';
 import '../widgets/color_panel.dart';
 import '../widgets/common.dart';
+import '../widgets/mazii_lookup_button.dart';
 import '../widgets/ocr_highlight_sheet.dart';
 import '../widgets/page_rendering.dart';
 import '../widgets/quick_check_sheet.dart';
@@ -116,6 +118,8 @@ class _EditorScreenState extends State<EditorScreen>
   double _resultEditTop = 24;
   double _resultEditWidth = 410;
   double _resultEditHeight = 530;
+  bool _askingFollowUp = false;
+  final GlobalKey _latestFollowUpKey = GlobalKey();
   final TextEditingController _quickDictionaryController =
       TextEditingController();
   final FocusNode _quickDictionaryFocus = FocusNode();
@@ -186,7 +190,7 @@ class _EditorScreenState extends State<EditorScreen>
     _textEditController.dispose();
     _textEditFocus.dispose();
     WidgetsBinding.instance.removeObserver(this);
-    _deleteTemporaryCropIfUnused(_latestCropPath);
+    _deleteTemporaryCropIfUnused(widget.state, _latestCropPath);
     _quickDictionaryDebounce?.cancel();
     _quickDictionaryController.dispose();
     _quickDictionaryFocus.dispose();
@@ -467,22 +471,32 @@ class _EditorScreenState extends State<EditorScreen>
                                 Positioned(
                                   right: _resultRight,
                                   top: _resultTop,
-                                  child: _ResultCard(
-                                    result: result!,
-                                    width: _resultWidth,
-                                    height: _resultHeight,
-                                    editing: _resultEditing,
-                                    onClose: () =>
-                                        setState(() => result = null),
-                                    onPin: _pinResult,
-                                    onWeakness: _openWeaknessDraft,
-                                    onAskMore: _askMoreAboutResult,
-                                    onEdit: _beginResultEdit,
-                                    onCancelEdit: _cancelResultEdit,
-                                    onConfirmEdit: _confirmResultEdit,
-                                    onDrag: _moveResult,
-                                    onResize: _resizeResult,
-                                    showOcr: widget.state.showOcrInAiResults,
+                                  bottom: 0,
+                                  child: Align(
+                                    alignment: Alignment.topRight,
+                                    child: _ResultCard(
+                                      result: result!,
+                                      width: _resultWidth,
+                                      height: _resultHeight,
+                                      editing: _resultEditing,
+                                      onClose: () => setState(() {
+                                        if (_askingFollowUp) _cancelPendingAi();
+                                        result = null;
+                                      }),
+                                      onPin: _pinResult,
+                                      onWeakness: _openWeaknessDraft,
+                                      onAskMore: processing || _askingFollowUp
+                                          ? null
+                                          : _askMoreAboutResult,
+                                      askingFollowUp: _askingFollowUp,
+                                      latestFollowUpKey: _latestFollowUpKey,
+                                      onEdit: _beginResultEdit,
+                                      onCancelEdit: _cancelResultEdit,
+                                      onConfirmEdit: _confirmResultEdit,
+                                      onDrag: _moveResult,
+                                      onResize: _resizeResult,
+                                      showOcr: widget.state.showOcrInAiResults,
+                                    ),
                                   ),
                                 ),
                               if (_quickDictionaryOpen)
@@ -1415,7 +1429,7 @@ class _EditorScreenState extends State<EditorScreen>
                               child: Stack(
                                 children: [
                                   Positioned.fill(
-                                    child: RepaintBoundary(
+                                    child: _PageCaptureBoundary(
                                       key: _pageBoundaryKey,
                                       child: Stack(
                                         fit: StackFit.expand,
@@ -2433,6 +2447,8 @@ class _EditorScreenState extends State<EditorScreen>
     }
     final requestSerial = ++_aiRequestSerial;
     final selectionTool = tool;
+    final state = widget.state;
+    String? pendingCropPath;
     var completed = false;
     setState(() {
       processing = true;
@@ -2441,12 +2457,14 @@ class _EditorScreenState extends State<EditorScreen>
     });
     try {
       final crop = await _captureSelection();
+      pendingCropPath = crop.path;
       if (!mounted || requestSerial != _aiRequestSerial) return;
       final previousCrop = _latestCropPath;
       var recognized = await _recognizeSelectionText(crop.path);
       if (!mounted || requestSerial != _aiRequestSerial) return;
       _latestCropPath = crop.path;
-      _deleteTemporaryCropIfUnused(previousCrop, except: crop.path);
+      pendingCropPath = null;
+      _deleteTemporaryCropIfUnused(state, previousCrop, except: crop.path);
       _latestOcrText = recognized;
       if (selectionTool == EditorTool.dictionary) {
         // Circled a sentence rather than one word: let the learner highlight
@@ -2454,6 +2472,7 @@ class _EditorScreenState extends State<EditorScreen>
         final compact = recognized.replaceAll(RegExp(r'\s+'), '');
         if (compact.length >= 5 &&
             await widget.state.dictionary.lookupBasic(compact) == null) {
+          if (!mounted || requestSerial != _aiRequestSerial) return;
           await _finishProcessingAfterOverlay();
           if (!mounted || requestSerial != _aiRequestSerial) return;
           final picked = await showOcrHighlightSheet(
@@ -2549,6 +2568,7 @@ class _EditorScreenState extends State<EditorScreen>
         setState(() => error = _friendlyError(exception));
       }
     } finally {
+      _deleteTemporaryCropIfUnused(state, pendingCropPath);
       if (mounted && requestSerial == _aiRequestSerial) {
         setState(() {
           processing = false;
@@ -2625,10 +2645,7 @@ class _EditorScreenState extends State<EditorScreen>
         ),
       );
       if (!mounted) return;
-      if (choice == 'redo') {
-        // Replace what an earlier run placed here with a fresh reading.
-        state.removeFuriganaIn(notebookId, page, selection);
-      } else {
+      if (choice != 'redo') {
         if (choice == 'delete') {
           state.removeFuriganaIn(notebookId, page, selection);
         } else if (choice == 'edit') {
@@ -2672,6 +2689,9 @@ class _EditorScreenState extends State<EditorScreen>
       if (marks.isEmpty) {
         showAppSnack(context, 'Không thấy chữ kanji nào trong vùng này');
       } else {
+        if (existing.isNotEmpty) {
+          state.removeFuriganaIn(notebookId, page, selection);
+        }
         state.addFurigana(notebookId, page, marks);
         showAppSnack(context, 'Đã thêm furigana cho ${marks.length} từ');
       }
@@ -2680,7 +2700,7 @@ class _EditorScreenState extends State<EditorScreen>
         setState(() => error = _friendlyError(exception));
       }
     } finally {
-      _deleteTemporaryCropIfUnused(cropPath);
+      _deleteTemporaryCropIfUnused(state, cropPath);
       if (mounted && requestSerial == _aiRequestSerial) {
         setState(() {
           processing = false;
@@ -2904,9 +2924,13 @@ class _EditorScreenState extends State<EditorScreen>
     );
   }
 
-  void _deleteTemporaryCropIfUnused(String? path, {String? except}) {
+  void _deleteTemporaryCropIfUnused(
+    AppState state,
+    String? path, {
+    String? except,
+  }) {
     if (path == null || path.isEmpty || path == except) return;
-    final usedByWeakPoint = widget.state.weakPoints.any(
+    final usedByWeakPoint = state.weakPoints.any(
       (item) => item.sourceImagePath == path,
     );
     if (!usedByWeakPoint) {
@@ -2917,73 +2941,87 @@ class _EditorScreenState extends State<EditorScreen>
   void _cancelPendingAi() {
     _aiRequestSerial++;
     _processingLabel = null;
+    _askingFollowUp = false;
     if (processing) processing = false;
   }
 
   Future<void> _askMoreAboutResult() async {
     final current = result;
-    if (current == null || current.dictionaryEntry != null) return;
-    final controller = TextEditingController();
+    if (current == null || current.dictionaryEntry != null || _askingFollowUp) {
+      return;
+    }
+    var draft = '';
     final question = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Hỏi thêm về phần giải thích'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          minLines: 2,
-          maxLines: 5,
-          decoration: const InputDecoration(
-            hintText: 'Ví dụ: Vì sao đáp án B sai? Cho thêm ví dụ dễ hơn.',
+      builder: (_) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Hỏi thêm về kết quả AI'),
+          content: TextField(
+            autofocus: true,
+            minLines: 2,
+            maxLines: 5,
+            onChanged: (value) => setDialogState(() => draft = value.trim()),
+            decoration: const InputDecoration(
+              labelText: 'Câu hỏi của bạn',
+              hintText: 'Ví dụ: Vì sao đáp án B sai?',
+            ),
           ),
-          onSubmitted: (_) => Navigator.pop(dialogContext, controller.text),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: draft.isEmpty
+                  ? null
+                  : () => Navigator.pop(dialogContext, draft),
+              child: const Text('Gửi câu hỏi'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Hủy'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text),
-            child: const Text('Hỏi AI'),
-          ),
-        ],
       ),
     );
-    controller.dispose();
-    final cleanQuestion = question?.trim() ?? '';
-    if (!mounted || cleanQuestion.isEmpty) return;
+    if (!mounted || question == null || !identical(result, current)) return;
     final serial = ++_aiRequestSerial;
+    final state = widget.state;
     setState(() {
-      processing = true;
+      _askingFollowUp = true;
       error = null;
     });
     try {
-      final response = await widget.state.aiService.complete(
-        apiKey: widget.state.apiKey,
-        modelId: widget.state.modelIdFor(AiTask.explain),
-        task: AiTask.explain,
-        text:
-            'Nội dung đang xem:\n${current.source}\n\nGiải thích hiện tại:\n${current.body}\n\nCâu hỏi bổ sung của người học:\n$cleanQuestion',
-        jlpt: widget.state.jlpt,
-        language: widget.state.explanationLanguage,
-        translationStyle: widget.state.translationStyle,
+      final response = await state.aiService.answerFollowUp(
+        apiKey: state.apiKey,
+        modelId: state.modelIdFor(AiTask.explain),
+        jlpt: state.jlpt,
+        language: state.explanationLanguage,
+        source: current.source,
+        explanation: current.body,
+        followUps: current.followUps,
+        question: question,
       );
-      if (!mounted || serial != _aiRequestSerial) return;
-      setState(
-        () => result = _SmartResult.ai(
-          tool: EditorTool.explain,
-          source: current.source,
-          body: response,
-        ),
-      );
+      if (!mounted ||
+          serial != _aiRequestSerial ||
+          !identical(result, current)) {
+        return;
+      }
+      setState(() => result = current.withFollowUp(question, response));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final answerContext = _latestFollowUpKey.currentContext;
+        if (answerContext != null && serial == _aiRequestSerial) {
+          Scrollable.ensureVisible(
+            answerContext,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+          );
+        }
+      });
     } catch (exception) {
-      if (mounted && serial == _aiRequestSerial) {
-        setState(() => error = _friendlyError(exception));
+      if (mounted && serial == _aiRequestSerial && identical(result, current)) {
+        showAppSnack(context, _friendlyError(exception));
       }
     } finally {
       if (mounted && serial == _aiRequestSerial) {
-        setState(() => processing = false);
+        setState(() => _askingFollowUp = false);
       }
     }
   }
@@ -3104,6 +3142,7 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   Future<_CapturedRegion> _captureSelection() async {
+    final requestSerial = _aiRequestSerial;
     final start = selectionStart;
     final end = selectionEnd;
     if (start == null || end == null) {
@@ -3111,7 +3150,7 @@ class _EditorScreenState extends State<EditorScreen>
     }
     final boundary =
         _pageBoundaryKey.currentContext?.findRenderObject()
-            as RenderRepaintBoundary?;
+            as _RenderPageCaptureBoundary?;
     if (boundary == null) {
       throw const FormatException('Không thể chụp vùng trang');
     }
@@ -3132,41 +3171,39 @@ class _EditorScreenState extends State<EditorScreen>
     // them at a higher scale so Japanese kana strokes survive OCR; full-page
     // selections stay at the cheaper 2x scale.
     final shortestSide = math.min(region.width, region.height);
-    final ratio = shortestSide < 90
+    final baseRatio = shortestSide < 90
         ? 4.0
         : shortestSide < 180
         ? 3.0
         : 2.0;
+    final ratio = math.min(
+      math.max(baseRatio, math.min(8.0, 320 / region.width)),
+      4096 / math.max(region.width, region.height),
+    );
     // Tiny kana above the kanji would be read back as text by OCR.
     final showsFurigana = widget.state
         .furiganaFor(widget.notebook.id, widget.state.openPage)
         .isNotEmpty;
     if (showsFurigana) {
       setState(() => _furiganaHidden = true);
-      await WidgetsBinding.instance.endOfFrame;
     }
-    final pageImage = await boundary.toImage(pixelRatio: ratio).whenComplete(
-      () {
-        if (showsFurigana && mounted) setState(() => _furiganaHidden = false);
-      },
-    );
-    final source = Rect.fromLTWH(
-      region.left * ratio,
-      region.top * ratio,
-      region.width * ratio,
-      region.height * ratio,
-    );
-    final recorder = PictureRecorder();
-    final canvas = Canvas(recorder);
-    final destination = Rect.fromLTWH(0, 0, source.width, source.height);
-    canvas.drawImageRect(pageImage, source, destination, Paint());
-    final croppedImage = await recorder.endRecording().toImage(
-      source.width.ceil(),
-      source.height.ceil(),
-    );
-    final bytes = await croppedImage.toByteData(format: ImageByteFormat.png);
-    pageImage.dispose();
-    croppedImage.dispose();
+    final ui.Image croppedImage;
+    try {
+      if (showsFurigana) await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || requestSerial != _aiRequestSerial || !boundary.attached) {
+        throw const FormatException('Vùng chọn đã thay đổi. Hãy khoanh lại.');
+      }
+      // Rasterize only the selected bounds at the resolution OCR needs.
+      croppedImage = await boundary.captureRegion(region, pixelRatio: ratio);
+    } finally {
+      if (showsFurigana && mounted) setState(() => _furiganaHidden = false);
+    }
+    final ByteData? bytes;
+    try {
+      bytes = await croppedImage.toByteData(format: ImageByteFormat.png);
+    } finally {
+      croppedImage.dispose();
+    }
     if (bytes == null) {
       throw const FormatException('Không thể tạo ảnh vùng chọn');
     }
@@ -3175,15 +3212,9 @@ class _EditorScreenState extends State<EditorScreen>
       '${directory.path}${Platform.pathSeparator}weakness_crops',
     );
     await cropDirectory.create(recursive: true);
-    // Upscale only very small crops. This is inexpensive compared with a
-    // network request and gives Apple Vision a useful minimum glyph size.
-    var encoded = bytes.buffer.asUint8List();
-    if (source.width < 320 || source.height < 160) {
-      encoded = await _enlargeForOcr(encoded);
-    }
     final path =
         '${cropDirectory.path}${Platform.pathSeparator}crop_${DateTime.now().microsecondsSinceEpoch}.png';
-    await File(path).writeAsBytes(encoded, flush: true);
+    await File(path).writeAsBytes(Uint8List.sublistView(bytes), flush: true);
     return _CapturedRegion(path, region);
   }
 
@@ -3651,7 +3682,10 @@ class _EditorScreenState extends State<EditorScreen>
     String text, {
     DictionaryEntry? best,
   }) async {
-    final query = text.replaceAll(RegExp(r'\s+'), '').trim();
+    final query = text
+        .split('\n\nLưu ý OCR:')
+        .first
+        .replaceAll(RegExp(r'\s+'), '');
     _quickDictionaryDebounce?.cancel();
     _quickDictionaryController.text = query;
     setState(() {
@@ -4304,7 +4338,7 @@ class _EditorScreenState extends State<EditorScreen>
     var resolvedOcr = ocrText ?? _latestOcrText ?? result?.source ?? '';
     final resolvedImage = sourceImagePath ?? _latestCropPath;
     void discardCrop() {
-      _deleteTemporaryCropIfUnused(resolvedImage);
+      _deleteTemporaryCropIfUnused(state, resolvedImage);
       if (_latestCropPath == resolvedImage &&
           !state.weakPoints.any(
             (item) => item.sourceImagePath == resolvedImage,
@@ -4714,7 +4748,7 @@ class _EditorScreenState extends State<EditorScreen>
       discardCrop();
       return;
     }
-    if (added == 0) _deleteTemporaryCropIfUnused(resolvedImage);
+    if (added == 0) _deleteTemporaryCropIfUnused(state, resolvedImage);
     if (!mounted) return;
     setState(() {
       result = null;
@@ -6007,6 +6041,7 @@ class _SmartResult {
     required this.source,
     required this.body,
     this.dictionaryEntry,
+    this.followUps = const [],
   });
   factory _SmartResult.dictionary(
     DictionaryEntry entry, {
@@ -6060,6 +6095,15 @@ class _SmartResult {
   final String source;
   final String body;
   final DictionaryEntry? dictionaryEntry;
+  final List<({String question, String answer})> followUps;
+
+  _SmartResult withFollowUp(String question, String answer) => _SmartResult(
+    title: title,
+    source: source,
+    body: body,
+    dictionaryEntry: dictionaryEntry,
+    followUps: [...followUps, (question: question, answer: answer)],
+  );
   String get shortBody =>
       body.length > 170 ? '${body.substring(0, 170)}…' : body;
 }
@@ -6171,9 +6215,16 @@ class _QuickDictionaryCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const Text(
-                    'Kana · Kanji · Hán Việt · nghĩa tiếng Việt',
-                    style: TextStyle(fontSize: 11, color: Colors.grey),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Kana · Kanji · Hán Việt · nghĩa tiếng Việt',
+                          style: TextStyle(fontSize: 11, color: Colors.grey),
+                        ),
+                      ),
+                      MaziiLookupButton(query: query),
+                    ],
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -6312,6 +6363,8 @@ class _ResultCard extends StatelessWidget {
     required this.onPin,
     required this.onWeakness,
     required this.onAskMore,
+    required this.askingFollowUp,
+    required this.latestFollowUpKey,
     required this.onEdit,
     required this.onCancelEdit,
     required this.onConfirmEdit,
@@ -6326,7 +6379,9 @@ class _ResultCard extends StatelessWidget {
   final VoidCallback onClose;
   final VoidCallback onPin;
   final VoidCallback onWeakness;
-  final VoidCallback onAskMore;
+  final VoidCallback? onAskMore;
+  final bool askingFollowUp;
+  final GlobalKey latestFollowUpKey;
   final VoidCallback onEdit;
   final VoidCallback onCancelEdit;
   final VoidCallback onConfirmEdit;
@@ -6353,7 +6408,12 @@ class _ResultCard extends StatelessWidget {
               minHeight: cardHeight,
               maxHeight: cardHeight,
             ),
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              20,
+              20,
+              result.dictionaryEntry == null ? 64 : 20,
+            ),
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.surface,
               borderRadius: BorderRadius.circular(20),
@@ -6465,6 +6525,28 @@ class _ResultCard extends StatelessWidget {
                     result.body,
                     style: const TextStyle(fontSize: 15, height: 1.55),
                   ),
+                  for (final (index, turn) in result.followUps.indexed)
+                    Padding(
+                      key: index == result.followUps.length - 1
+                          ? latestFollowUpKey
+                          : null,
+                      padding: const EdgeInsets.only(top: 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Divider(height: 16),
+                          Text(
+                            turn.question,
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 6),
+                          SelectableText(
+                            turn.answer,
+                            style: const TextStyle(fontSize: 15, height: 1.55),
+                          ),
+                        ],
+                      ),
+                    ),
                   if (result.dictionaryEntry case final entry?
                       when entry.similarEntries.isNotEmpty) ...[
                     const SizedBox(height: 18),
@@ -6535,15 +6617,8 @@ class _ResultCard extends StatelessWidget {
                         icon: const Icon(Icons.bookmark_add_outlined, size: 18),
                         label: const Text('Điểm yếu'),
                       ),
-                      if (result.dictionaryEntry == null)
-                        OutlinedButton.icon(
-                          onPressed: onAskMore,
-                          icon: const Icon(
-                            Icons.question_answer_outlined,
-                            size: 18,
-                          ),
-                          label: const Text('Hỏi thêm'),
-                        ),
+                      if (result.dictionaryEntry case final entry?)
+                        MaziiLookupButton(query: entry.word),
                       TextButton(
                         onPressed: () {
                           Clipboard.setData(ClipboardData(text: result.body));
@@ -6557,6 +6632,25 @@ class _ResultCard extends StatelessWidget {
               ),
             ),
           ),
+          if (result.dictionaryEntry == null)
+            Positioned(
+              bottom: 10,
+              left: 20,
+              right: 20,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  onPressed: onAskMore,
+                  icon: askingFollowUp
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.question_answer_outlined, size: 18),
+                  label: Text(askingFollowUp ? 'Đang trả lời…' : 'Hỏi thêm'),
+                ),
+              ),
+            ),
           if (editing)
             Positioned(
               right: 5,
@@ -6839,17 +6933,6 @@ class _FuriganaReadingDialogState extends State<_FuriganaReadingDialog> {
 // Work sent to a background isolate lives in top-level functions: a closure
 // written inside a method also carries that method's other captured values
 // (the State, the widget tree), which cannot be sent to an isolate.
-Future<Uint8List> _enlargeForOcr(Uint8List small) => Isolate.run(() {
-  final decoded = img.decodeImage(small);
-  if (decoded == null) return small;
-  final enlarged = img.copyResize(
-    decoded,
-    width: math.max(decoded.width, 320).toInt(),
-    interpolation: img.Interpolation.cubic,
-  );
-  return Uint8List.fromList(img.encodePng(enlarged));
-});
-
 Future<Uint8List> _cropPng(
   Uint8List bytes,
   double left,
@@ -6872,6 +6955,24 @@ Future<Uint8List> _cropPng(
     img.copyCrop(sourceImage, x: x, y: y, width: width, height: height),
   );
 });
+
+class _PageCaptureBoundary extends RepaintBoundary {
+  const _PageCaptureBoundary({super.key, super.child});
+
+  @override
+  RenderRepaintBoundary createRenderObject(BuildContext context) =>
+      _RenderPageCaptureBoundary();
+}
+
+class _RenderPageCaptureBoundary extends RenderRepaintBoundary {
+  Future<ui.Image> captureRegion(Rect bounds, {required double pixelRatio}) {
+    final pageLayer = layer as OffsetLayer?;
+    if (pageLayer == null) {
+      throw const FormatException('Không thể chụp vùng trang');
+    }
+    return pageLayer.toImage(bounds, pixelRatio: pixelRatio);
+  }
+}
 
 class _CapturedRegion {
   const _CapturedRegion(this.path, this.region);

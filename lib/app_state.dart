@@ -76,6 +76,7 @@ class AppState extends ChangeNotifier {
   static const _modelNamesStorageName = 'ai_model_names';
   static const _savedModelsStorageName = 'ai_saved_models';
   static const _libraryStorageName = 'notebook_library_v2';
+  static const _standaloneReviewKey = 'standaloneFlashcardReview';
   static const _backupDirectoryName = 'Backups';
   static const _maxRetainedBackups = 2;
   static const _persistenceDebounce = Duration(seconds: 1);
@@ -174,6 +175,8 @@ class AppState extends ChangeNotifier {
   final Map<String, String> sourceDocuments = {};
   List<WeakPoint> weakPoints = [];
   List<FlashcardDeck> decks = [];
+  DeckSession? _standaloneReview;
+  DeckSession? get standaloneReview => _standaloneReview;
 
   /// Trộn ngẫu nhiên thứ tự thẻ khi ôn flashcard (như Quizlet).
   bool flashcardShuffle = false;
@@ -323,6 +326,16 @@ class AppState extends ChangeNotifier {
       weakPoints = _seedWeakPoints();
     }
     decks = _parseDecks(prefs.getString('flashcardDecks'));
+    final savedReview = prefs.getString(_standaloneReviewKey);
+    if (savedReview != null) {
+      try {
+        _standaloneReview = DeckSession.fromJson(
+          jsonDecode(savedReview) as Map<String, dynamic>,
+        );
+      } catch (_) {
+        _standaloneReview = null;
+      }
+    }
     flashcardShuffle = prefs.getBool('flashcardShuffle') ?? false;
     quizAskFields = {
       for (final name in prefs.getStringList('quizAskFields') ?? const [])
@@ -549,6 +562,10 @@ class AppState extends ChangeNotifier {
     );
     final rawWeakPoints = data['weakPoints'] as List?;
     final rawDecks = data['flashcardDecks'] as List?;
+    final parsedStandaloneReview = switch (data[_standaloneReviewKey]) {
+      final Map<String, dynamic> value => DeckSession.fromJson(value),
+      _ => null,
+    };
     final parsedTextBoxes = _parseTextBoxes(data['textBoxes'] as Map?);
     final parsedFurigana = _parseFurigana(data['furigana'] as Map?);
     final parsedWeakPoints = rawWeakPoints == null
@@ -601,6 +618,7 @@ class AppState extends ChangeNotifier {
       weakPoints = parsedWeakPoints;
     }
     if (rawDecks != null) decks = _parseDeckList(rawDecks);
+    _standaloneReview = parsedStandaloneReview;
     if (parsedTextBoxes != null) {
       textBoxes
         ..clear()
@@ -760,6 +778,7 @@ class AppState extends ChangeNotifier {
     'lastPages': Map<String, int>.of(lastPages),
     'weakPoints': weakPoints.map((item) => item.toJson()).toList(),
     'flashcardDecks': decks.map((deck) => deck.toJson()).toList(),
+    _standaloneReviewKey: _standaloneReview?.toJson(),
     'textBoxes': textBoxes.map(
       (key, boxes) => MapEntry(key, boxes.map((box) => box.toJson()).toList()),
     ),
@@ -794,8 +813,8 @@ class AppState extends ChangeNotifier {
     if (!_storageReady) return;
     _persistenceTimer?.cancel();
     _persistenceTimer = null;
-    final running = _persistenceInFlight;
-    if (running != null) {
+    while (_persistenceInFlight != null) {
+      final running = _persistenceInFlight!;
       try {
         await running;
       } catch (_) {
@@ -807,12 +826,12 @@ class AppState extends ChangeNotifier {
     _persistenceInFlight = operation;
     try {
       await operation;
-      if (snapshot) await exportBackupSnapshot();
     } finally {
       if (identical(_persistenceInFlight, operation)) {
         _persistenceInFlight = null;
       }
     }
+    if (snapshot) await exportBackupSnapshot();
   }
 
   Future<void> _persistLibrary() async {
@@ -2460,11 +2479,32 @@ class AppState extends ChangeNotifier {
     schedulePersistence();
   }
 
-  void reviewWeakPoint(WeakPoint point, ReviewRating rating) {
-    reviewScheduler.apply(point, rating);
+  Future<void> reviewWeakPoint(
+    WeakPoint point,
+    ReviewRating rating, {
+    DeckSession? session,
+    FlashcardDeck? deck,
+  }) async {
+    if (session != null &&
+        deck != null &&
+        !deck.record(session, [if (rating == ReviewRating.again) point.id])) {
+      return;
+    }
+    if (session != null && deck == null) {
+      final previous = _standaloneReview;
+      if (previous != null &&
+          previous.startedAt == session.startedAt &&
+          previous.total >= session.total) {
+        return;
+      }
+      _standaloneReview = session;
+    }
+    reviewScheduler.apply(point, rating, now: session?.at);
     notifyListeners();
-    _persistWeakPoints();
-    schedulePersistence();
+    await persistStudyProgress(
+      weakPointsChanged: true,
+      decksChanged: deck != null && session != null,
+    );
   }
 
   void resetWeakPointSchedule(Iterable<String> ids) {
@@ -2771,13 +2811,38 @@ class AppState extends ChangeNotifier {
     _decksChanged();
   }
 
-  void recordDeckSession(
+  Future<void> recordDeckSession(
     FlashcardDeck deck,
     DeckSession session, {
     Iterable<String> wrongIds = const [],
-  }) {
-    deck.record(session, wrongIds);
-    _decksChanged();
+  }) async {
+    if (!deck.record(session, wrongIds)) return;
+    notifyListeners();
+    await persistStudyProgress();
+  }
+
+  Future<void> persistStudyProgress({
+    bool weakPointsChanged = false,
+    bool decksChanged = true,
+  }) async {
+    // The library snapshot is authoritative when reopening the app. Commit
+    // each answer here instead of waiting for the notebook autosave timer.
+    await Future.wait([
+      flushPersistence(),
+      if (weakPointsChanged) _persistWeakPoints(),
+      if (decksChanged) _persistDecks(),
+      if (weakPointsChanged && !decksChanged) _persistStandaloneReview(),
+    ]);
+  }
+
+  Future<void> _persistStandaloneReview() async {
+    final prefs = await SharedPreferences.getInstance();
+    final review = _standaloneReview;
+    if (review == null) {
+      await prefs.remove(_standaloneReviewKey);
+    } else {
+      await prefs.setString(_standaloneReviewKey, jsonEncode(review.toJson()));
+    }
   }
 
   void _loadPenSettings(SharedPreferences prefs) {

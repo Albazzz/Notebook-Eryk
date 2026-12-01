@@ -38,11 +38,22 @@ Future<void> openDeckFlashcards(
 Future<void> openDeckQuiz(
   BuildContext context,
   AppState state,
-  FlashcardDeck deck,
-) async {
+  FlashcardDeck deck, {
+  bool startNew = false,
+}) async {
   final points = state.pointsForDeck(deck);
   if (points.isEmpty) {
     showAppSnack(context, 'Bộ này chưa có thẻ');
+    return;
+  }
+  final saved = deck.lastOf(DeckActivity.quiz);
+  if (!startNew && saved?.quiz != null) {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => QuizScreen(state: state, deck: deck, resume: saved),
+      ),
+    );
     return;
   }
   final setup = await showQuizSetup(
@@ -654,15 +665,34 @@ class DeckDetailScreen extends StatelessWidget {
                               ? null
                               : () => openDeckFlashcards(context, state, deck),
                           icon: const Icon(Icons.style_outlined),
-                          label: const Text('Flashcard'),
+                          label: Text(
+                            deck.lastOf(DeckActivity.flashcard)?.flashcards ==
+                                    null
+                                ? 'Flashcard'
+                                : 'Tiếp tục Flashcard',
+                          ),
                         ),
                         FilledButton.tonalIcon(
                           onPressed: points.isEmpty
                               ? null
                               : () => openDeckQuiz(context, state, deck),
                           icon: const Icon(Icons.quiz_outlined),
-                          label: const Text('Quiz'),
+                          label: Text(
+                            lastQuiz?.quiz == null ? 'Quiz' : 'Tiếp tục Quiz',
+                          ),
                         ),
+                        if (lastQuiz?.quiz != null)
+                          TextButton(
+                            onPressed: points.isEmpty
+                                ? null
+                                : () => openDeckQuiz(
+                                    context,
+                                    state,
+                                    deck,
+                                    startNew: true,
+                                  ),
+                            child: const Text('Quiz mới'),
+                          ),
                         _ShuffleChip(state: state),
                       ],
                     ),
@@ -858,6 +888,8 @@ class _SessionRow extends StatelessWidget {
                   [
                     session.activity.label,
                     if (session.detail.isNotEmpty) session.detail,
+                    if (session.flashcards != null || session.quiz != null)
+                      'Chưa hoàn thành',
                   ].join(' · '),
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),

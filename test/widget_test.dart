@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noteeryk/app.dart';
 import 'package:noteeryk/app_state.dart';
@@ -17,6 +19,7 @@ import 'package:noteeryk/widgets/page_rendering.dart';
 import 'package:noteeryk/widgets/ocr_highlight_sheet.dart';
 import 'package:noteeryk/widgets/quick_check_sheet.dart';
 import 'package:noteeryk/widgets/weak_point_input_sheet.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 void main() {
   _quickCheckTests();
@@ -462,6 +465,111 @@ void main() {
       find.text('Kana · Kanji · Hán Việt · nghĩa tiếng Việt'),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tô một từ nhỏ và mở kết quả Mazii từ OCR', (tester) async {
+    tester.view.physicalSize = const Size(1180, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const launcherChannel = MethodChannel('plugins.flutter.io/url_launcher');
+    final launches = <MethodCall>[];
+    messenger.setMockMethodCallHandler(launcherChannel, (call) async {
+      launches.add(call);
+      return launches.length == 2;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(launcherChannel, null);
+    });
+
+    final state = _stateWithNotebook()..autoSave = false;
+    addTearDown(state.dispose);
+    state.open(state.notebooks.first);
+    await tester.pumpWidget(NihongoNotebookApp(state: state));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tra từ'));
+    await tester.pump();
+
+    final crop = await _makeOcrSelection(tester, '大掃除');
+    final mazii = find.text('Mazii');
+    await _pumpOcrResult(tester, mazii);
+
+    expect(crop, isNotNull);
+    expect(crop!.getUint32(16), inInclusiveRange(320, 500));
+    expect(crop.getUint32(20), inInclusiveRange(100, 300));
+    expect(find.text('大掃除'), findsOneWidget);
+    await tester.tap(mazii);
+    await tester.pumpAndSettle();
+
+    expect(launches.map((call) => call.method), ['launch', 'launch']);
+    for (final call in launches) {
+      expect(
+        call.arguments['url'],
+        'https://mazii.net/vi-VN/search/word/javi/%E5%A4%A7%E6%8E%83%E9%99%A4',
+      );
+    }
+    expect(launches.first.arguments['useWebView'], isTrue);
+    expect(launches.last.arguments['useWebView'], isFalse);
+  });
+
+  testWidgets('hỏi thêm hiện ngay và giữ lời giải cùng các lượt hỏi đáp', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1180, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ai = _FollowUpTestService();
+    final state = _stateWithNotebook(_FollowUpTestState(ai))
+      ..autoSave = false
+      ..aiConnected = true
+      ..toolbarTools = [EditorTool.pen, EditorTool.explain];
+    addTearDown(state.dispose);
+    state.open(state.notebooks.first);
+    await tester.pumpWidget(NihongoNotebookApp(state: state));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('AI Giải thích'));
+    await tester.pump();
+
+    await _makeOcrSelection(tester, '勉強します');
+    final askMore = find.text('Hỏi thêm');
+    await _pumpOcrResult(tester, askMore);
+    tester.view.physicalSize = const Size(1180, 600);
+    await tester.pumpAndSettle();
+    expect(askMore.hitTestable(), findsOneWidget);
+    await tester.tap(askMore);
+    await tester.pumpAndSettle();
+    final input = find.byType(TextField);
+    final send = find.widgetWithText(FilledButton, 'Gửi câu hỏi');
+    await tester.enterText(input, '   ');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(send).onPressed, isNull);
+
+    await tester.enterText(input, '  Cho mình một ví dụ.  ');
+    await tester.pump();
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(find.text('Cho mình một ví dụ.'), findsOneWidget);
+    expect(find.text('Câu trả lời 1'), findsOneWidget);
+
+    await tester.tap(askMore);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'Ví dụ đó dùng ở đâu?');
+    await tester.pump();
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+
+    expect(ai.questions, ['Cho mình một ví dụ.', 'Ví dụ đó dùng ở đâu?']);
+    expect(ai.previousTurns.last, [
+      (question: 'Cho mình một ví dụ.', answer: 'Câu trả lời 1'),
+    ]);
+    expect(find.text(ai.explanation), findsOneWidget);
+    expect(find.text('Câu trả lời 1'), findsOneWidget);
+    expect(find.text('Câu trả lời 2'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1852,8 +1960,97 @@ class _FakeDictionary implements DictionaryRepository {
   Future<List<KanjiEntry>> kanjiIn(String text) async => const [];
 }
 
-AppState _stateWithNotebook() {
-  final state = AppState()..dictionary = _FakeDictionary();
+Future<ByteData?> _makeOcrSelection(WidgetTester tester, String text) async {
+  final directory = Directory.systemTemp.createTempSync('noteeryk-ocr-');
+  final previousPathProvider = PathProviderPlatform.instance;
+  PathProviderPlatform.instance = _CropTestPathProvider(directory.path);
+  final messenger = tester.binding.defaultBinaryMessenger;
+  const channel = MethodChannel('noteeryk/apple_vision_ocr');
+  final receivedCrop = Completer<ByteData>.sync();
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    expect(call.method, 'recognizeJapaneseText');
+    final path = (call.arguments as Map)['imagePath'] as String;
+    receivedCrop.complete(ByteData.sublistView(File(path).readAsBytesSync()));
+    return text;
+  });
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    PathProviderPlatform.instance = previousPathProvider;
+    directory.deleteSync(recursive: true);
+  });
+  return tester.runAsync(() async {
+    final stylus = TestPointer(72, PointerDeviceKind.stylus);
+    await tester.sendEventToBinding(stylus.down(const Offset(540, 340)));
+    await tester.sendEventToBinding(stylus.move(const Offset(567, 342)));
+    await tester.sendEventToBinding(stylus.up());
+    return receivedCrop.future.timeout(const Duration(seconds: 5));
+  });
+}
+
+Future<void> _pumpOcrResult(WidgetTester tester, Finder result) async {
+  // Drain both widget-test microtasks and the raster/IO work in runAsync.
+  for (var attempt = 0; attempt < 20 && result.evaluate().isEmpty; attempt++) {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+  }
+}
+
+class _CropTestPathProvider extends PathProviderPlatform {
+  _CropTestPathProvider(this.path);
+
+  final String path;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => path;
+}
+
+class _FollowUpTestState extends AppState {
+  _FollowUpTestState(this._service);
+
+  final OpenRouterService _service;
+
+  @override
+  OpenRouterService get aiService => _service;
+}
+
+class _FollowUpTestService extends OpenRouterService {
+  final explanation = List.filled(80, 'Giải thích gốc.').join('\n');
+  final questions = <String>[];
+  final previousTurns = <List<({String question, String answer})>>[];
+
+  @override
+  Future<String> complete({
+    required String apiKey,
+    required String modelId,
+    required AiTask task,
+    required String text,
+    required String jlpt,
+    required String language,
+    String? weaknessKind,
+    TranslationStyle translationStyle = TranslationStyle.balanced,
+  }) async => explanation;
+
+  @override
+  Future<String> answerFollowUp({
+    required String apiKey,
+    required String modelId,
+    required String jlpt,
+    required String language,
+    required String source,
+    required String explanation,
+    required List<({String question, String answer})> followUps,
+    required String question,
+  }) async {
+    expect(source, '勉強します');
+    expect(explanation, this.explanation);
+    questions.add(question);
+    previousTurns.add(followUps);
+    return 'Câu trả lời ${questions.length}';
+  }
+}
+
+AppState _stateWithNotebook([AppState? initial]) {
+  final state = (initial ?? AppState())..dictionary = _FakeDictionary();
   state.addNotebook(
     const NotebookData(
       id: 'n3',

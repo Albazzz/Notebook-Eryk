@@ -6,6 +6,7 @@ import '../app_state.dart';
 import '../flashcard_decks.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../widgets/common.dart';
 
 /// Quiz trắc nghiệm của một bộ thẻ: câu hỏi hiện một hoặc nhiều trường
 /// (giống mặt thẻ flashcard) và chọn đáp án ở một trường khác.
@@ -17,6 +18,7 @@ class QuizScreen extends StatefulWidget {
     this.ask = const {},
     this.answer,
     this.points,
+    this.resume,
   });
 
   final AppState state;
@@ -30,31 +32,77 @@ class QuizScreen extends StatefulWidget {
 
   /// Chỉ hỏi các thẻ này (ví dụ làm lại câu sai); mặc định là cả bộ.
   final List<WeakPoint>? points;
+  final DeckSession? resume;
 
   @override
   State<QuizScreen> createState() => _QuizScreenState();
 }
 
 class _QuizScreenState extends State<QuizScreen> {
-  late List<QuizQuestion> _questions;
+  late final List<QuizQuestion> _questions;
+  late final _savedQuestions = _questions
+      .map((question) => question.toJson())
+      .toList();
+  late final Set<QuizField> _ask;
+  late final QuizField? _answer;
+  late final List<WeakPoint>? _requestedPoints;
   int _index = 0;
 
   /// Lựa chọn đã bấm ở câu hiện tại; -1 là "Bạn không biết?".
   int? _picked;
-  final List<QuizQuestion> _wrong = [];
+  final List<int> _wrongIndexes = [];
+  List<QuizQuestion> get _wrong => [
+    for (final index in _wrongIndexes) _questions[index],
+  ];
   int _correct = 0;
-  final DateTime _startedAt = DateTime.now();
-  bool _recorded = false;
+  final DateTime _openedAt = DateTime.now();
+  late final DateTime _startedAt;
+  int _priorSeconds = 0;
+  bool _saving = false;
 
   AppState get state => widget.state;
 
   @override
   void initState() {
     super.initState();
+    final resume = widget.resume;
+    final progress = resume?.quiz;
+    final deckPoints = state.pointsForDeck(widget.deck);
+    final byId = {for (final point in state.weakPoints) point.id: point};
+    _ask = progress?.ask ?? widget.ask;
+    _answer = progress == null ? widget.answer : progress.answer;
+    final requestedIds = progress?.requestedIds;
+    _requestedPoints = requestedIds == null
+        ? widget.points
+        : [for (final id in requestedIds) ?byId[id]];
+    if (progress != null && resume?.startedAt != null) {
+      final restored = [
+        for (final item in progress.questions)
+          ?QuizQuestion.restore(item, byId),
+      ];
+      final answered = resume!.total;
+      final wrong = progress.wrongIndexes.toSet();
+      if (restored.length == progress.questions.length &&
+          answered > 0 &&
+          answered < restored.length &&
+          resume.correct >= 0 &&
+          resume.correct <= answered &&
+          wrong.length == answered - resume.correct &&
+          wrong.every((index) => index >= 0 && index < answered)) {
+        _startedAt = resume.startedAt!;
+        _priorSeconds = resume.seconds;
+        _index = answered;
+        _correct = resume.correct;
+        _wrongIndexes.addAll(wrong);
+        _questions = restored;
+        return;
+      }
+    }
+    _startedAt = _openedAt;
     _questions = buildQuiz(
-      widget.points ?? state.pointsForDeck(widget.deck),
-      ask: widget.ask,
-      answer: widget.answer,
+      _requestedPoints ?? deckPoints,
+      ask: _ask,
+      answer: _answer,
       distractorPool: state.weakPoints,
     );
   }
@@ -62,9 +110,9 @@ class _QuizScreenState extends State<QuizScreen> {
   QuizQuestion? get _current =>
       _index < _questions.length ? _questions[_index] : null;
 
-  void _pick(int option) {
+  Future<void> _pick(int option) async {
     final question = _current;
-    if (question == null || _picked != null) return;
+    if (question == null || _picked != null || _saving) return;
     final correct = option == question.correctIndex;
     // No auto-advance: the learner reads the feedback and taps Continue.
     setState(() {
@@ -72,45 +120,78 @@ class _QuizScreenState extends State<QuizScreen> {
       if (correct) {
         _correct++;
       } else {
-        _wrong.add(question);
+        _wrongIndexes.add(_index);
       }
     });
+    await _saveProgress(
+      () => _record(wrongId: correct ? null : question.point.id),
+    );
   }
 
   void _next() {
-    if (!mounted) return;
+    if (_saving || _picked == null) return;
     setState(() {
       _index++;
       _picked = null;
     });
-    if (_index >= _questions.length) _record();
   }
 
-  void _record() {
-    if (_recorded || _questions.isEmpty) return;
-    _recorded = true;
-    final ask = widget.ask.isEmpty
+  Future<void> _record({String? wrongId}) {
+    final answered = _index + 1;
+    final now = DateTime.now();
+    final ask = _ask.isEmpty
         ? 'Ngẫu nhiên'
         : QuizField.values
-              .where(widget.ask.contains)
+              .where(_ask.contains)
               .map((field) => field.label)
               .join(' + ');
-    final answer = widget.answer?.label ?? 'Ngẫu nhiên';
-    state.recordDeckSession(
+    final answer = _answer?.label ?? 'Ngẫu nhiên';
+    return state.recordDeckSession(
       widget.deck,
       DeckSession(
-        at: DateTime.now(),
+        at: now,
+        startedAt: _startedAt,
         activity: DeckActivity.quiz,
         correct: _correct,
-        total: _questions.length,
-        seconds: DateTime.now().difference(_startedAt).inSeconds,
+        total: answered,
+        seconds: _priorSeconds + now.difference(_openedAt).inSeconds,
         detail: [
           '$ask → $answer',
-          if (widget.points != null) 'làm lại câu sai',
+          if (_requestedPoints != null) 'làm lại câu sai',
         ].join(' · '),
+        quiz: answered < _questions.length
+            ? QuizProgress(
+                questions: _savedQuestions,
+                wrongIndexes: List.of(_wrongIndexes),
+                ask: _ask,
+                answer: _answer,
+                requestedIds: _requestedPoints
+                    ?.map((point) => point.id)
+                    .toList(),
+              )
+            : null,
       ),
-      wrongIds: _wrong.map((question) => question.point.id),
+      wrongIds: [?wrongId],
     );
+  }
+
+  Future<void> _saveProgress(Future<void> Function() write) async {
+    if (_saving || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      await write();
+    } catch (_) {
+      if (mounted) {
+        showAppSnack(
+          context,
+          'Chưa lưu được tiến độ Quiz.',
+          actionLabel: 'Thử lưu lại',
+          onAction: () => _saveProgress(() => state.persistStudyProgress()),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   void _restart({bool wrongOnly = false}) {
@@ -120,11 +201,11 @@ class _QuizScreenState extends State<QuizScreen> {
         builder: (_) => QuizScreen(
           state: state,
           deck: widget.deck,
-          ask: widget.ask,
-          answer: widget.answer,
+          ask: _ask,
+          answer: _answer,
           points: wrongOnly
               ? _wrong.map((question) => question.point).toSet().toList()
-              : widget.points,
+              : _requestedPoints,
         ),
       ),
     );
@@ -165,7 +246,7 @@ class _QuizScreenState extends State<QuizScreen> {
           const SizedBox(height: 8),
           Text(
             'Các thẻ trong bộ chưa có đủ trường hỏi và '
-            '${widget.answer?.label ?? 'trường đáp án'}, hoặc không đủ đáp án nhiễu. '
+            '${_answer?.label ?? 'trường đáp án'}, hoặc không đủ đáp án nhiễu. '
             'Hãy chọn kiểu hỏi khác hoặc bổ sung thông tin cho điểm yếu.',
             textAlign: TextAlign.center,
           ),
@@ -299,7 +380,7 @@ class _QuizScreenState extends State<QuizScreen> {
                   _Feedback(
                     correct: correct,
                     question: question,
-                    onNext: _next,
+                    onNext: _saving ? null : _next,
                     isLast: _index == _questions.length - 1,
                   ),
               ],
@@ -314,7 +395,8 @@ class _QuizScreenState extends State<QuizScreen> {
     final scheme = Theme.of(context).colorScheme;
     final total = _questions.length;
     final percent = total == 0 ? 0 : (_correct * 100 / total).round();
-    final seconds = DateTime.now().difference(_startedAt).inSeconds;
+    final seconds =
+        _priorSeconds + DateTime.now().difference(_openedAt).inSeconds;
     final color = percent >= 80
         ? AppColors.correct
         : percent >= 50
@@ -484,7 +566,7 @@ class _Feedback extends StatelessWidget {
 
   final bool correct;
   final QuizQuestion question;
-  final VoidCallback onNext;
+  final VoidCallback? onNext;
   final bool isLast;
 
   @override
@@ -516,7 +598,13 @@ class _Feedback extends StatelessWidget {
         const SizedBox(width: 12),
         FilledButton(
           onPressed: onNext,
-          child: Text(isLast ? 'Xem kết quả' : 'Tiếp tục'),
+          child: Text(
+            onNext == null
+                ? 'Đang lưu…'
+                : isLast
+                ? 'Xem kết quả'
+                : 'Tiếp tục',
+          ),
         ),
       ],
     );

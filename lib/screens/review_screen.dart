@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
@@ -56,6 +57,9 @@ class _ReviewScreenState extends State<ReviewScreen>
   /// Thẻ bấm "Quên" trong phiên được ôn lại ở cuối phiên và gợi ý luyện đề.
   final List<WeakPoint> _forgotten = [];
   DateTime _startedAt = DateTime.now();
+  DateTime _segmentStartedAt = DateTime.now();
+  int _priorSeconds = 0;
+  late final Set<String>? _selectionIds;
 
   AppState get state => widget.state;
 
@@ -69,6 +73,36 @@ class _ReviewScreenState extends State<ReviewScreen>
   void initState() {
     super.initState();
     _flipController = AnimationController(vsync: this, duration: _flipDuration);
+    _selectionIds = widget.initialQueue?.map((point) => point.id).toSet();
+    final deck = widget.deck;
+    final saved = deck == null
+        ? state.standaloneReview
+        : deck.lastOf(DeckActivity.flashcard);
+    final progress = saved?.flashcards;
+    if (progress != null &&
+        saved != null &&
+        saved.startedAt != null &&
+        saved.total > 0 &&
+        saved.correct >= 0 &&
+        saved.correct <= saved.total &&
+        (deck != null ||
+            setEquals(progress.selectionIds?.toSet(), _selectionIds))) {
+      final byId = {for (final point in _eligible) point.id: point};
+      final remaining = [
+        for (final id in progress.remainingIds) ?byId[id],
+      ].where(_canShowCard).toList();
+      if (remaining.isNotEmpty) {
+        _queue = remaining;
+        _selectedIds = remaining.map((point) => point.id).toSet();
+        _started = true;
+        _startedAt = saved.startedAt!;
+        _priorSeconds = saved.seconds;
+        _reviewed = saved.total;
+        _again = saved.total - saved.correct;
+        _forgotten.addAll([for (final id in progress.missedIds) ?byId[id]]);
+        return;
+      }
+    }
     _queue = List.of(
       widget.initialQueue ??
           (widget.deck == null
@@ -84,6 +118,7 @@ class _ReviewScreenState extends State<ReviewScreen>
   }
 
   WeakPoint? get _current => _index < _queue.length ? _queue[_index] : null;
+  int get _totalCards => _reviewed + _queue.length - _index;
 
   @override
   void didChangeDependencies() {
@@ -113,10 +148,8 @@ class _ReviewScreenState extends State<ReviewScreen>
     }
   }
 
-  void _rate(ReviewRating rating) {
-    final point = _current;
-    if (point == null) return;
-    state.reviewWeakPoint(point, rating);
+  Future<void> _rate(WeakPoint point, ReviewRating rating) async {
+    if (!identical(point, _current)) return;
     setState(() {
       _reviewed++;
       if (rating == ReviewRating.again) {
@@ -128,24 +161,55 @@ class _ReviewScreenState extends State<ReviewScreen>
       _dragDx = 0;
       _flipController.value = 0;
     });
-    if (_index >= _queue.length) _recordDeckSession();
+    final deck = widget.deck;
+    final now = DateTime.now();
+    await _saveProgress(
+      () => state.reviewWeakPoint(
+        point,
+        rating,
+        deck: deck,
+        session: DeckSession(
+          at: now,
+          startedAt: _startedAt,
+          activity: DeckActivity.flashcard,
+          correct: _reviewed - _again,
+          total: _reviewed,
+          seconds: _priorSeconds + now.difference(_segmentStartedAt).inSeconds,
+          detail: state.flashcardShuffle ? 'Trộn ngẫu nhiên' : '',
+          flashcards: _index < _queue.length
+              ? FlashcardProgress(
+                  remainingIds: _queue
+                      .skip(_index)
+                      .map((item) => item.id)
+                      .toList(),
+                  missedIds: _forgotten.map((item) => item.id).toList(),
+                  selectionIds: deck == null ? _selectionIds?.toList() : null,
+                )
+              : null,
+        ),
+      ),
+    );
   }
 
-  void _recordDeckSession() {
-    final deck = widget.deck;
-    if (deck == null || _reviewed == 0) return;
-    state.recordDeckSession(
-      deck,
-      DeckSession(
-        at: DateTime.now(),
-        activity: DeckActivity.flashcard,
-        correct: _reviewed - _again,
-        total: _reviewed,
-        seconds: DateTime.now().difference(_startedAt).inSeconds,
-        detail: state.flashcardShuffle ? 'Trộn ngẫu nhiên' : '',
-      ),
-      wrongIds: _forgotten.map((point) => point.id),
-    );
+  Future<void> _saveProgress(Future<void> Function() write) async {
+    if (!mounted) return;
+    try {
+      await write();
+    } catch (_) {
+      if (mounted) {
+        showAppSnack(
+          context,
+          'Chưa lưu được tiến độ Flashcard.',
+          actionLabel: 'Thử lưu lại',
+          onAction: () => _saveProgress(
+            () => state.persistStudyProgress(
+              weakPointsChanged: true,
+              decksChanged: widget.deck != null,
+            ),
+          ),
+        );
+      }
+    }
   }
 
   void _studyAll() {
@@ -156,15 +220,7 @@ class _ReviewScreenState extends State<ReviewScreen>
   }
 
   void _startWith(Iterable<WeakPoint> points) {
-    final cards = points
-        .where(
-          (point) => canShowConfiguredFlashcard(
-            point,
-            state.flashcardFrontFields,
-            state.flashcardBackFields,
-          ),
-        )
-        .toList();
+    final cards = points.where(_canShowCard).toList();
     if (cards.isEmpty) {
       showAppSnack(context, 'Không có thẻ đủ dữ liệu theo cài đặt mặt thẻ');
       return;
@@ -172,6 +228,8 @@ class _ReviewScreenState extends State<ReviewScreen>
     if (state.flashcardShuffle) cards.shuffle();
     setState(() {
       _startedAt = DateTime.now();
+      _segmentStartedAt = _startedAt;
+      _priorSeconds = 0;
       _queue = cards;
       _index = 0;
       _revealed = false;
@@ -182,6 +240,12 @@ class _ReviewScreenState extends State<ReviewScreen>
       _forgotten.clear();
     });
   }
+
+  bool _canShowCard(WeakPoint point) => canShowConfiguredFlashcard(
+    point,
+    state.flashcardFrontFields,
+    state.flashcardBackFields,
+  );
 
   Future<void> _showFlashcardSettings() async {
     await showModalBottomSheet<void>(
@@ -279,7 +343,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          point == null ? 'Ôn tập' : 'Ôn tập · ${_index + 1}/${_queue.length}',
+          point == null ? 'Ôn tập' : 'Ôn tập · ${_reviewed + 1}/$_totalCards',
         ),
         actions: [
           IconButton(
@@ -305,11 +369,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     final selected = eligible
         .where((point) => _selectedIds.contains(point.id))
         .toList();
-    bool missingData(WeakPoint point) => !canShowConfiguredFlashcard(
-      point,
-      state.flashcardFrontFields,
-      state.flashcardBackFields,
-    );
+    bool missingData(WeakPoint point) => !_canShowCard(point);
     final missing = selected.where(missingData).toList();
     final forgotten = eligible.where((point) => point.needsRevisit).toList();
     return Center(
@@ -474,9 +534,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     return Column(
       children: [
-        LinearProgressIndicator(
-          value: _queue.isEmpty ? 0 : _index / _queue.length,
-        ),
+        LinearProgressIndicator(value: _reviewed / _totalCards),
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
@@ -496,9 +554,9 @@ class _ReviewScreenState extends State<ReviewScreen>
                     onHorizontalDragEnd: (details) {
                       final velocity = details.primaryVelocity ?? 0;
                       if (_dragDx > width * .3 || velocity > 900) {
-                        _rate(ReviewRating.good);
+                        _rate(point, ReviewRating.good);
                       } else if (_dragDx < -width * .3 || velocity < -900) {
-                        _rate(ReviewRating.again);
+                        _rate(point, ReviewRating.again);
                       } else {
                         setState(() => _dragDx = 0);
                       }
@@ -677,7 +735,7 @@ class _ReviewScreenState extends State<ReviewScreen>
         backgroundColor: color,
         padding: const EdgeInsets.symmetric(vertical: 12),
       ),
-      onPressed: () => _rate(rating),
+      onPressed: () => _rate(point, rating),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

@@ -45,6 +45,9 @@ class DeckSession {
     required this.total,
     this.seconds = 0,
     this.detail = '',
+    this.startedAt,
+    this.flashcards,
+    this.quiz,
   });
 
   final DateTime at;
@@ -56,6 +59,12 @@ class DeckSession {
   /// Ví dụ "Nghĩa → Kanji" cho Quiz.
   final String detail;
 
+  /// Identifies one attempt as its recorded score grows. Older history has no
+  /// start time and is kept as it was originally recorded.
+  final DateTime? startedAt;
+  final FlashcardProgress? flashcards;
+  final QuizProgress? quiz;
+
   double get accuracy => total == 0 ? 0 : correct / total;
 
   Map<String, Object?> toJson() => {
@@ -65,6 +74,9 @@ class DeckSession {
     'total': total,
     'seconds': seconds,
     'detail': detail,
+    if (startedAt case final value?) 'startedAt': value.toIso8601String(),
+    if (flashcards case final value?) 'flashcards': value.toJson(),
+    if (quiz case final value?) 'quiz': value.toJson(),
   };
 
   factory DeckSession.fromJson(Map<String, dynamic> json) => DeckSession(
@@ -77,8 +89,94 @@ class DeckSession {
     total: (json['total'] as num?)?.toInt() ?? 0,
     seconds: (json['seconds'] as num?)?.toInt() ?? 0,
     detail: json['detail']?.toString() ?? '',
+    startedAt: DateTime.tryParse(json['startedAt']?.toString() ?? ''),
+    flashcards: switch (json['flashcards']) {
+      final Map<String, dynamic> value => FlashcardProgress.fromJson(value),
+      _ => null,
+    },
+    quiz: switch (json['quiz']) {
+      final Map<String, dynamic> value => QuizProgress.fromJson(value),
+      _ => null,
+    },
   );
 }
+
+class FlashcardProgress {
+  const FlashcardProgress({
+    required this.remainingIds,
+    required this.missedIds,
+    this.selectionIds,
+  });
+
+  final List<String> remainingIds;
+  final List<String> missedIds;
+  final List<String>? selectionIds;
+
+  Map<String, Object?> toJson() => {
+    'remainingIds': remainingIds,
+    'missedIds': missedIds,
+    'selectionIds': ?selectionIds,
+  };
+
+  factory FlashcardProgress.fromJson(Map<String, dynamic> json) =>
+      FlashcardProgress(
+        remainingIds: _strings(json['remainingIds']),
+        missedIds: _strings(json['missedIds']),
+        selectionIds: json['selectionIds'] == null
+            ? null
+            : _strings(json['selectionIds']),
+      );
+}
+
+class QuizProgress {
+  const QuizProgress({
+    required this.questions,
+    required this.wrongIndexes,
+    required this.ask,
+    this.answer,
+    this.requestedIds,
+  });
+
+  final List<Map<String, dynamic>> questions;
+  final List<int> wrongIndexes;
+  final Set<QuizField> ask;
+  final QuizField? answer;
+  final List<String>? requestedIds;
+
+  Map<String, Object?> toJson() => {
+    'questions': questions,
+    'wrongIndexes': wrongIndexes,
+    'ask': ask.map((field) => field.name).toList(),
+    'answer': answer?.name,
+    'requestedIds': requestedIds,
+  };
+
+  factory QuizProgress.fromJson(Map<String, dynamic> json) => QuizProgress(
+    questions: switch (json['questions']) {
+      final List values => values.whereType<Map<String, dynamic>>().toList(),
+      _ => const [],
+    },
+    wrongIndexes: switch (json['wrongIndexes']) {
+      final List values => values.whereType<int>().toList(),
+      _ => const [],
+    },
+    ask: QuizField.values
+        .where((field) => _strings(json['ask']).contains(field.name))
+        .toSet(),
+    answer: _quizField(json['answer']),
+    requestedIds: json['requestedIds'] == null
+        ? null
+        : _strings(json['requestedIds']),
+  );
+}
+
+List<String> _strings(Object? value) => switch (value) {
+  final List items => items.whereType<String>().toList(),
+  _ => const [],
+};
+
+QuizField? _quizField(Object? name) =>
+    QuizField.values.where((field) => field.name == name).firstOrNull;
 
 /// Bộ flashcard: danh sách id điểm yếu theo thứ tự cùng lịch sử học.
 class FlashcardDeck {
@@ -115,7 +213,19 @@ class FlashcardDeck {
   DeckSession? lastOf(DeckActivity activity) =>
       sessions.where((session) => session.activity == activity).lastOrNull;
 
-  void record(DeckSession session, Iterable<String> wrongIds) {
+  /// For an updated score, [wrongIds] contains only the newly missed cards.
+  bool record(DeckSession session, Iterable<String> wrongIds) {
+    final startedAt = session.startedAt;
+    if (startedAt != null) {
+      final previous = sessions.lastIndexWhere(
+        (item) =>
+            item.activity == session.activity && item.startedAt == startedAt,
+      );
+      if (previous >= 0) {
+        if (sessions[previous].total >= session.total) return false;
+        sessions.removeAt(previous);
+      }
+    }
     sessions.add(session);
     if (sessions.length > maxSessions) {
       sessions.removeRange(0, sessions.length - maxSessions);
@@ -123,6 +233,7 @@ class FlashcardDeck {
     for (final id in wrongIds) {
       wrongCounts[id] = (wrongCounts[id] ?? 0) + 1;
     }
+    return true;
   }
 
   Map<String, Object?> toJson() => {
@@ -201,6 +312,52 @@ class QuizQuestion {
   QuizField get ask => promptLines.first.$1;
   String get prompt => promptLines.first.$2;
   String get correctText => options[correctIndex];
+
+  Map<String, dynamic> toJson() => {
+    'pointId': point.id,
+    'promptLines': [
+      for (final (field, value) in promptLines) [field.name, value],
+    ],
+    'answer': answer.name,
+    'options': options,
+    'correctIndex': correctIndex,
+  };
+
+  static QuizQuestion? restore(
+    Map<String, dynamic> json,
+    Map<String, WeakPoint> points,
+  ) {
+    final point = points[json['pointId']];
+    final answer = _quizField(json['answer']);
+    final options = _strings(json['options']);
+    final correctIndex = json['correctIndex'];
+    final rawPrompt = json['promptLines'];
+    if (point == null ||
+        answer == null ||
+        rawPrompt is! List ||
+        options.length < 2 ||
+        correctIndex is! int ||
+        correctIndex < 0 ||
+        correctIndex >= options.length) {
+      return null;
+    }
+    final prompt = <(QuizField, String)>[];
+    for (final line in rawPrompt) {
+      if (line is! List || line.length != 2) return null;
+      final field = _quizField(line.first);
+      final value = line.last;
+      if (field == null || value is! String) return null;
+      prompt.add((field, value));
+    }
+    if (prompt.isEmpty) return null;
+    return QuizQuestion(
+      point: point,
+      promptLines: prompt,
+      answer: answer,
+      options: options,
+      correctIndex: correctIndex,
+    );
+  }
 }
 
 String _normalized(String value) =>
