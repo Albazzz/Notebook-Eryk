@@ -253,6 +253,34 @@ class _GeneralSettings extends StatelessWidget {
               value: state.showSnackbars,
               onChanged: state.setShowSnackbars,
             ),
+            const Divider(),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.school_outlined),
+              title: const Text('Số từ mới mỗi ngày'),
+              trailing: DropdownButton<int>(
+                value: state.courseDailyWordGoal,
+                items: [
+                  for (final goal in AppState.courseDailyWordGoals)
+                    DropdownMenuItem(value: goal, child: Text('$goal')),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  state.courseDailyWordGoal = value;
+                  state.saveGeneralSettings();
+                },
+              ),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(Icons.notifications_none_outlined),
+              title: const Text('Nhắc học N2 khi mở app'),
+              subtitle: const Text(
+                'Lần mở app đầu tiên trong ngày, báo số thẻ cần ôn và mẫu ngữ pháp nên luyện lại',
+              ),
+              value: state.courseRecapReminder,
+              onChanged: state.setCourseRecapReminder,
+            ),
           ],
         ),
       ),
@@ -507,7 +535,7 @@ class _AiSettingsState extends State<_AiSettings> {
               SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  'Các công cụ AI chỉ xử lý vùng bạn chủ động khoanh. Tra từ ngoại tuyến không gửi dữ liệu lên AI.',
+                  'Các công cụ AI chỉ xử lý vùng bạn chủ động khoanh. Khi tra từ trên Mazii, app gửi từ khóa tới Mazii.',
                   style: TextStyle(height: 1.45),
                 ),
               ),
@@ -1624,7 +1652,7 @@ class _PrivacySettings extends StatelessWidget {
             _SettingRow(
               icon: Icons.menu_book_outlined,
               title: 'Tra từ',
-              subtitle: 'Database ngoại tuyến, không gọi AI',
+              subtitle: 'Tra trên Mazii, không cần API key AI',
               trailing: Icon(Icons.check_circle, color: AppColors.dictionary),
             ),
             const Divider(),

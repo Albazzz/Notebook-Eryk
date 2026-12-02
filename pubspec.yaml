@@ -74,6 +74,8 @@ flutter:
   assets:
     - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
     - assets/japanese_dictionary.sql
+    - assets/japanese_grammar.json
+    - assets/courses/jlas_n2.json
 
 flutter_launcher_icons:
   android: true

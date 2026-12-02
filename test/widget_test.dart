@@ -14,6 +14,7 @@ import 'package:noteeryk/screens/settings_screen.dart';
 import 'package:noteeryk/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:noteeryk/widgets/color_panel.dart';
+import 'package:noteeryk/widgets/mazii_lookup.dart';
 import 'package:noteeryk/widgets/notebook_cover.dart';
 import 'package:noteeryk/widgets/page_rendering.dart';
 import 'package:noteeryk/widgets/ocr_highlight_sheet.dart';
@@ -455,18 +456,12 @@ void main() {
 
     await tester.tap(find.text('Tra từ nhanh'));
     await tester.pump();
-    expect(
-      find.text('Kana · Kanji · Hán Việt · nghĩa tiếng Việt'),
-      findsOneWidget,
-    );
+    expect(find.byType(MaziiSearchField), findsOneWidget);
     expect(find.byType(TextField), findsOneWidget);
 
     await tester.tap(find.text('Bút thư pháp'));
     await tester.pump();
-    expect(
-      find.text('Kana · Kanji · Hán Việt · nghĩa tiếng Việt'),
-      findsOneWidget,
-    );
+    expect(find.byType(MaziiSearchField), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -498,9 +493,11 @@ void main() {
     expect(crop, isNotNull);
     expect(crop!.getUint32(16), inInclusiveRange(320, 500));
     expect(crop.getUint32(20), inInclusiveRange(100, 300));
-    expect(find.text('大掃除'), findsOneWidget);
-    await tester.tap(mazii);
     await tester.pumpAndSettle();
+    expect(
+      tester.widget<MaziiLookupView>(find.byType(MaziiLookupView)).query,
+      '大掃除',
+    );
 
     final embedded = find.descendant(
       of: find.byType(Dialog),
@@ -521,7 +518,7 @@ void main() {
     await tester.tap(find.byTooltip('Đóng Mazii'));
     await tester.pumpAndSettle();
     expect(embedded, findsNothing);
-    expect(find.text('大掃除'), findsOneWidget);
+    expect(find.byType(MaziiLookupView), findsNothing);
   });
 
   testWidgets('hỏi thêm hiện ngay và giữ lời giải cùng các lượt hỏi đáp', (

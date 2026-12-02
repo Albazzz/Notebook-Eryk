@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -586,7 +585,7 @@ Future<List<FuriganaMark>> recognizeFurigana({
         } catch (_) {
           return const <OcrLine>[];
         } finally {
-          unawaited(file.delete().catchError((_) => file));
+          await file.delete().catchError((_) => file);
         }
       }),
     );

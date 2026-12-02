@@ -11,6 +11,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdfx/pdfx.dart' as pdfx;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'course.dart';
+import 'course_worksheet.dart';
 import 'flashcard_decks.dart';
 import 'furigana.dart';
 import 'models.dart';
@@ -99,6 +101,17 @@ class AppState extends ChangeNotifier {
   int openPage = 1;
   bool focusSource = false;
   bool autoSave = true;
+  static const courseDailyWordGoals = [5, 10, 15, 20];
+  int courseDailyWordGoal = 10;
+
+  /// Banner "Hôm nay nên ôn" khi mở app lần đầu trong ngày (Cài đặt).
+  bool courseRecapReminder = true;
+
+  /// Nhật ký học khoá N2 (luyện ngữ pháp, tạo trang vở). Lượt học từ vựng
+  /// đọc từ báo cáo bộ thẻ, xem [courseStudyLog].
+  List<StudyLogEntry> studyLog = [];
+  static const _studyLogKey = 'courseStudyLog';
+  static const _studyLogLimit = 500;
   bool showSnackbars = true;
   bool pressureEnabled = true;
   bool drawWithFinger = false;
@@ -241,6 +254,12 @@ class AppState extends ChangeNotifier {
   Future<void> initialize() async {
     final prefs = await SharedPreferences.getInstance();
     autoSave = prefs.getBool('autoSave') ?? true;
+    final dailyWordGoal = prefs.getInt('courseDailyWordGoal');
+    if (courseDailyWordGoals.contains(dailyWordGoal)) {
+      courseDailyWordGoal = dailyWordGoal!;
+    }
+    courseRecapReminder = prefs.getBool('courseRecapReminder') ?? true;
+    studyLog = _parseStudyLog(prefs.getString(_studyLogKey));
     showSnackbars = prefs.getBool('showSnackbars') ?? true;
     configureAppSnackbars(showSnackbars);
     pressureEnabled = prefs.getBool('pressureEnabled') ?? true;
@@ -566,6 +585,7 @@ class AppState extends ChangeNotifier {
     );
     final rawWeakPoints = data['weakPoints'] as List?;
     final rawDecks = data['flashcardDecks'] as List?;
+    final rawStudyLog = data[_studyLogKey] as List?;
     final parsedStandaloneReview = switch (data[_standaloneReviewKey]) {
       final Map<String, dynamic> value => DeckSession.fromJson(value),
       _ => null,
@@ -622,6 +642,7 @@ class AppState extends ChangeNotifier {
       weakPoints = parsedWeakPoints;
     }
     if (rawDecks != null) decks = _parseDeckList(rawDecks);
+    if (rawStudyLog != null) studyLog = _parseStudyLogList(rawStudyLog);
     _standaloneReview = parsedStandaloneReview;
     if (parsedTextBoxes != null) {
       textBoxes
@@ -783,6 +804,7 @@ class AppState extends ChangeNotifier {
     'weakPoints': weakPoints.map((item) => item.toJson()).toList(),
     'flashcardDecks': decks.map((deck) => deck.toJson()).toList(),
     _standaloneReviewKey: _standaloneReview?.toJson(),
+    _studyLogKey: studyLog.map((entry) => entry.toJson()).toList(),
     'textBoxes': textBoxes.map(
       (key, boxes) => MapEntry(key, boxes.map((box) => box.toJson()).toList()),
     ),
@@ -1725,6 +1747,112 @@ class AppState extends ChangeNotifier {
     notebooks.add(notebook);
     notifyListeners();
     schedulePersistence();
+  }
+
+  Future<Directory> notebookImportDirectory() async {
+    final documents = await getApplicationDocumentsDirectory();
+    final directory = Directory(
+      '${documents.path}${Platform.pathSeparator}imports',
+    );
+    return directory.create(recursive: true);
+  }
+
+  NotebookData addImportedNotebook({
+    required String title,
+    required String type,
+    required List<String> imagePaths,
+    required bool imagesOnSeparatePages,
+    String? sourceDocument,
+    int pdfPages = 0,
+  }) {
+    final separatePages = pdfPages > 0 || imagesOnSeparatePages;
+    final pageCount = pdfPages > 0
+        ? pdfPages + imagePaths.length
+        : separatePages && imagePaths.isNotEmpty
+        ? imagePaths.length
+        : 1;
+    final notebook = NotebookData(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      title: title,
+      type: type,
+      pages: pageCount,
+      color: AppColors.primary,
+      folderId: selectedFolderId,
+      paperStyle: PaperStyle.blank,
+    );
+    addNotebook(notebook);
+    if (sourceDocument != null) {
+      attachSourceDocument(notebook.id, sourceDocument);
+    }
+    if (separatePages) {
+      for (final (index, path) in imagePaths.indexed) {
+        attachImages(notebook.id, pdfPages + index + 1, [path]);
+      }
+    } else {
+      attachImages(notebook.id, 1, imagePaths);
+    }
+    return notebook;
+  }
+
+  final _creatingWorksheets = <int, Future<NotebookData>>{};
+
+  Future<NotebookData> courseWorksheet(CourseLesson lesson) async {
+    final existing = notebooks
+        .where(
+          (notebook) =>
+              !notebook.isTrashed && notebook.title == lesson.studyTitle,
+        )
+        .firstOrNull;
+    if (existing != null) return existing;
+    final pending = _creatingWorksheets.putIfAbsent(
+      lesson.id,
+      () => _createCourseWorksheet(lesson),
+    );
+    try {
+      return await pending;
+    } finally {
+      if (identical(_creatingWorksheets[lesson.id], pending)) {
+        _creatingWorksheets.remove(lesson.id);
+      }
+    }
+  }
+
+  Future<NotebookData> _createCourseWorksheet(CourseLesson lesson) async {
+    final pages = await renderLessonWorksheet(lesson);
+    if (pages.isEmpty) throw StateError('Bài học không có từ vựng');
+    final directory = await notebookImportDirectory();
+    final prefix = 'n2_${lesson.id}_${DateTime.now().microsecondsSinceEpoch}';
+    final images = <File>[];
+    try {
+      for (final (index, page) in pages.indexed) {
+        final file = File(
+          '${directory.path}${Platform.pathSeparator}${prefix}_${index + 1}.png',
+        );
+        images.add(file);
+        await file.writeAsBytes(page, flush: true);
+      }
+    } catch (_) {
+      for (final file in images) {
+        await file.delete().catchError((_) => file);
+      }
+      rethrow;
+    }
+    final notebook = addImportedNotebook(
+      title: lesson.studyTitle,
+      type: 'Vở ghi',
+      imagePaths: images.map((file) => file.path).toList(),
+      imagesOnSeparatePages: true,
+    );
+    logCourseStudy(
+      StudyLogEntry(
+        at: DateTime.now(),
+        lessonId: lesson.id,
+        kind: StudyLogEntry.worksheet,
+        count: lesson.words.length,
+        correct: 0,
+      ),
+    );
+    return notebook;
   }
 
   bool get canUndoFolderAction => _folderUndo != null;
@@ -2779,6 +2907,123 @@ class AppState extends ChangeNotifier {
     return deck;
   }
 
+  FlashcardDeck? courseLessonDeck(CourseLesson lesson) =>
+      decks.where((deck) => deck.name == lesson.studyTitle).firstOrNull;
+
+  FlashcardDeck openCourseLessonDeck(CourseLesson lesson) {
+    final existing = courseLessonDeck(lesson);
+    if (existing != null) return existing;
+
+    final now = DateTime.now();
+    final points = <String, WeakPoint>{};
+    for (final (index, word) in lesson.words.indexed) {
+      var point = findDuplicateWeakPoint(WeaknessKind.vocabulary, word.word);
+      if (point == null) {
+        point = WeakPoint(
+          id: '${now.microsecondsSinceEpoch}_$index',
+          title: word.word,
+          kind: WeaknessKind.vocabulary,
+          content: word.meaning,
+          reading: word.reading,
+          hanViet: word.hanViet,
+          examples: [
+            if (word.exampleJa.isNotEmpty)
+              '${word.exampleJa} — ${word.exampleVi}',
+          ],
+          tags: ['N2', lesson.studyTag],
+          notebookId: '',
+          notebookTitle: 'Khoá N2',
+          page: 0,
+          ocrText: '',
+          reminder: '',
+          note: '',
+          createdAt: now,
+        );
+        addWeakPoint(point);
+      }
+      points[point.id] = point;
+    }
+    return createDeck(lesson.studyTitle, points.values);
+  }
+
+  /// Có thể dựng lời nhắc khi dữ liệu đã nạp xong (sau [initialize]).
+  bool get storageReady => _storageReady;
+
+  /// Nhật ký đầy đủ cho lời nhắc: các mục đã ghi cùng các lượt học bộ "N2 · …".
+  List<StudyLogEntry> courseStudyLog(CourseData course) => [
+    ...studyLog,
+    ...courseDeckLog(course, decks),
+  ];
+
+  void logCourseStudy(StudyLogEntry entry) {
+    studyLog.add(entry);
+    if (studyLog.length > _studyLogLimit) {
+      studyLog.removeRange(0, studyLog.length - _studyLogLimit);
+    }
+    notifyListeners();
+    unawaited(_persistStudyLog());
+    schedulePersistence();
+  }
+
+  Future<void> _persistStudyLog() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _studyLogKey,
+      jsonEncode(studyLog.map((entry) => entry.toJson()).toList()),
+    );
+  }
+
+  List<StudyLogEntry> _parseStudyLog(String? raw) {
+    if (raw == null) return [];
+    try {
+      return _parseStudyLogList(jsonDecode(raw) as List);
+    } catch (error) {
+      debugPrint('[NoteEryk][Storage] unreadable study log: $error');
+      return [];
+    }
+  }
+
+  List<StudyLogEntry> _parseStudyLogList(List raw) {
+    final parsed = <StudyLogEntry>[];
+    for (final item in raw) {
+      try {
+        parsed.add(
+          StudyLogEntry.fromJson(Map<String, dynamic>.from(item as Map)),
+        );
+      } catch (error) {
+        debugPrint('[NoteEryk][Storage] skipped malformed study log: $error');
+      }
+    }
+    return parsed;
+  }
+
+  void addCourseGrammarWeakPoint(CourseGrammar grammar, int lessonNumber) {
+    if (findDuplicateWeakPoint(WeaknessKind.grammar, grammar.pattern) != null) {
+      return;
+    }
+    final now = DateTime.now();
+    addWeakPoint(
+      WeakPoint(
+        id: now.microsecondsSinceEpoch.toString(),
+        title: grammar.pattern,
+        kind: WeaknessKind.grammar,
+        content: grammar.meaning,
+        examples: [
+          if (grammar.exampleJa.isNotEmpty)
+            '${grammar.exampleJa} — ${grammar.exampleVi}',
+        ],
+        tags: ['N2', 'N2 · Bài $lessonNumber', 'Ngữ pháp'],
+        notebookId: '',
+        notebookTitle: 'Khoá N2',
+        page: 0,
+        ocrText: '',
+        reminder: '',
+        note: '',
+        createdAt: now,
+      ),
+    );
+  }
+
   /// Tự chia [points] thành các bộ tối đa [maxSize] thẻ, đặt tên
   /// "[prefix] n" nối tiếp số bộ đang có cùng tiền tố.
   List<FlashcardDeck> createSplitDecks(
@@ -3091,6 +3336,8 @@ class AppState extends ChangeNotifier {
   Future<void> saveGeneralSettings() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('autoSave', autoSave);
+    await prefs.setInt('courseDailyWordGoal', courseDailyWordGoal);
+    await prefs.setBool('courseRecapReminder', courseRecapReminder);
     await prefs.setBool('showSnackbars', showSnackbars);
     await prefs.setBool('pressureEnabled', pressureEnabled);
     await prefs.setBool('drawWithFinger', drawWithFinger);
@@ -3450,6 +3697,12 @@ class AppState extends ChangeNotifier {
   void setShowSnackbars(bool value) {
     showSnackbars = value;
     configureAppSnackbars(value);
+    notifyListeners();
+    saveGeneralSettings();
+  }
+
+  void setCourseRecapReminder(bool value) {
+    courseRecapReminder = value;
     notifyListeners();
     saveGeneralSettings();
   }

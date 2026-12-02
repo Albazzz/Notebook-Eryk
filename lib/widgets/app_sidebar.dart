@@ -32,83 +32,96 @@ class AppSidebar extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(13),
-                  child: Image.asset(
-                    'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
-                    width: 42,
-                    height: 42,
-                    cacheWidth: 126,
-                    fit: BoxFit.cover,
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(13),
+                        child: Image.asset(
+                          'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
+                          width: 42,
+                          height: 42,
+                          cacheWidth: 126,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'Note Eryk',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 17,
+                            height: 1.05,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Text(
-                    'Note Eryk',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 17,
-                      height: 1.05,
+                  const SizedBox(height: 32),
+                  TextField(
+                    onChanged: state.setFolderSearchQuery,
+                    decoration: InputDecoration(
+                      hintText: 'Tìm folder/note…',
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: state.folderSearchQuery.isEmpty
+                          ? null
+                          : IconButton(
+                              onPressed: () => state.setFolderSearchQuery(''),
+                              icon: const Icon(Icons.clear),
+                            ),
+                      filled: true,
+                      fillColor: Theme.of(context).colorScheme.surface,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 32),
-            TextField(
-              onChanged: state.setFolderSearchQuery,
-              decoration: InputDecoration(
-                hintText: 'Tìm folder/note…',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: state.folderSearchQuery.isEmpty
-                    ? null
-                    : IconButton(
-                        onPressed: () => state.setFolderSearchQuery(''),
-                        icon: const Icon(Icons.clear),
-                      ),
-                filled: true,
-                fillColor: Theme.of(context).colorScheme.surface,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none,
-                ),
-                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                  const SizedBox(height: 18),
+                  _NavItem(
+                    icon: Icons.auto_stories_outlined,
+                    label: 'Vở của tôi',
+                    active: state.destination == AppDestination.library,
+                    onTap: () => _go(context, AppDestination.library),
+                  ),
+                  if (state.destination == AppDestination.library) ...[
+                    const SizedBox(height: 8),
+                    _FolderTree(state: state),
+                  ],
+                  _NavItem(
+                    icon: Icons.bookmark_border_rounded,
+                    label: 'Điểm yếu',
+                    active: state.destination == AppDestination.weaknesses,
+                    badge: state.weakPoints.length,
+                    onTap: () => _go(context, AppDestination.weaknesses),
+                  ),
+                  _NavItem(
+                    icon: Icons.school_outlined,
+                    label: 'Khoá N2',
+                    active: state.destination == AppDestination.course,
+                    onTap: () => _go(context, AppDestination.course),
+                  ),
+                  _NavItem(
+                    icon: Icons.menu_book_outlined,
+                    label: 'Tra từ nhanh',
+                    active: state.destination == AppDestination.dictionary,
+                    onTap: () => _go(context, AppDestination.dictionary),
+                  ),
+                  _NavItem(
+                    icon: Icons.settings_outlined,
+                    label: 'Cài đặt',
+                    active: state.destination == AppDestination.settings,
+                    onTap: () => _go(context, AppDestination.settings),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 18),
-            _NavItem(
-              icon: Icons.auto_stories_outlined,
-              label: 'Vở của tôi',
-              active: state.destination == AppDestination.library,
-              onTap: () => _go(context, AppDestination.library),
-            ),
-            if (state.destination == AppDestination.library) ...[
-              const SizedBox(height: 8),
-              _FolderTree(state: state),
-            ],
-            _NavItem(
-              icon: Icons.bookmark_border_rounded,
-              label: 'Điểm yếu',
-              active: state.destination == AppDestination.weaknesses,
-              badge: state.weakPoints.length,
-              onTap: () => _go(context, AppDestination.weaknesses),
-            ),
-            _NavItem(
-              icon: Icons.menu_book_outlined,
-              label: 'Tra từ nhanh',
-              active: state.destination == AppDestination.dictionary,
-              onTap: () => _go(context, AppDestination.dictionary),
-            ),
-            _NavItem(
-              icon: Icons.settings_outlined,
-              label: 'Cài đặt',
-              active: state.destination == AppDestination.settings,
-              onTap: () => _go(context, AppDestination.settings),
-            ),
-            const Spacer(),
+            const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(

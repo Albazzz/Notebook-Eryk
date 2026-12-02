@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image/image.dart' as img;
-import 'package:path_provider/path_provider.dart';
 import 'package:pdfx/pdfx.dart' as pdfx;
 
 import '../app_state.dart';
@@ -1025,46 +1024,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     if (!mounted) return false;
     final type = firstDocument == null ? 'Vở ghi' : (isPdf ? 'PDF' : 'Word');
-    final pageCount = isPdf
-        ? pdfPageCount + importedImages.length
-        : importedImages.isEmpty
-        ? 1
-        : (imageMode == 'pages' ? importedImages.length : 1);
-    final notebook = NotebookData(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+    final notebook = widget.state.addImportedNotebook(
       title: importedTitle.isEmpty ? 'Tài liệu nhập mới' : importedTitle,
       type: type,
-      pages: pageCount,
-      color: AppColors.primary,
-      // Import into the folder currently being viewed, just like dropping a
-      // file onto that folder in the sidebar.
-      folderId: widget.state.selectedFolderId,
-      paperStyle: PaperStyle.blank,
+      imagePaths: importedImages,
+      imagesOnSeparatePages: imageMode == 'pages',
+      sourceDocument: copiedDocument,
+      pdfPages: pdfPageCount,
     );
-    widget.state.addNotebook(notebook);
-    if (copiedDocument != null && mounted) {
-      widget.state.attachSourceDocument(notebook.id, copiedDocument);
-    }
-    if (isPdf) {
-      for (var index = 0; index < importedImages.length; index++) {
-        widget.state.attachImages(notebook.id, pdfPageCount + index + 1, [
-          importedImages[index],
-        ]);
-      }
-    } else if (importedImages.isNotEmpty) {
-      widget.state.attachImages(
-        notebook.id,
-        1,
-        imageMode == 'pages' ? [importedImages.first] : importedImages,
-      );
-      if (imageMode == 'pages') {
-        for (var index = 1; index < importedImages.length; index++) {
-          widget.state.attachImages(notebook.id, index + 1, [
-            importedImages[index],
-          ]);
-        }
-      }
-    }
     if (!mounted) return false;
     showAppSnack(
       context,
@@ -1083,11 +1050,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<String> _copyImportedFile(String source) async {
-    final directory = await getApplicationDocumentsDirectory();
-    final targetDirectory = Directory(
-      '${directory.path}${Platform.pathSeparator}imports',
-    );
-    await targetDirectory.create(recursive: true);
+    final targetDirectory = await widget.state.notebookImportDirectory();
     final target =
         '${targetDirectory.path}${Platform.pathSeparator}${DateTime.now().microsecondsSinceEpoch}_${_fileName(source)}';
     return (await File(source).copy(target)).path;
@@ -1172,11 +1135,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       width: width,
       height: height,
     );
-    final directory = await getApplicationDocumentsDirectory();
-    final targetDirectory = Directory(
-      '${directory.path}${Platform.pathSeparator}imports',
-    );
-    await targetDirectory.create(recursive: true);
+    final targetDirectory = await widget.state.notebookImportDirectory();
     final target =
         '${targetDirectory.path}${Platform.pathSeparator}crop_${DateTime.now().microsecondsSinceEpoch}.png';
     await File(target).writeAsBytes(img.encodePng(cropped), flush: true);

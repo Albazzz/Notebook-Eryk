@@ -20,6 +20,12 @@ import subprocess
 import sys
 import unicodedata
 from collections import Counter, defaultdict
+from pathlib import Path
+
+if __package__:
+    from .build_n2_course import course_han_viet
+else:
+    from build_n2_course import course_han_viet
 
 # Ensure utf-8 output if printed to console
 if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
@@ -33,6 +39,8 @@ SOURCES_DIR = os.path.join(DATA_DIR, 'sources')
 ASSETS_SQL_PATH = os.path.abspath('assets/japanese_dictionary.sql')
 REPORT_MD_PATH = os.path.join(DATA_DIR, 'build_report.md')
 GRAMMAR_JSON_PATH = os.path.abspath('assets/japanese_grammar.json')
+N2_HAN_VIET_PATH = Path(SOURCES_DIR) / 'jlas_n2' / 'jlas_textbook_han_viet.json'
+MANUAL_MEANINGS_PATH = Path(SOURCES_DIR) / 'manual_meanings.json'
 ALLOWED_PATH = os.path.abspath('mcp/allowed_headwords.txt')
 
 def load_allowed_headwords() -> set[str]:
@@ -2494,6 +2502,31 @@ def main():
     vocab_list.sort(key=vocab_sort_key)
     print(f"Total vocabulary entries built: {len(vocab_list)}")
 
+    n2_readings = json.loads(N2_HAN_VIET_PATH.read_text(encoding='utf-8'))
+    n2_han_viet_added = 0
+    for item in vocab_list:
+        if item['han_viet'] and item['han_viet'].strip():
+            continue
+        reading = course_han_viet(item['kanji'] or item['hiragana'], n2_readings)
+        if reading:
+            item['han_viet'] = reading
+            n2_han_viet_added += 1
+    print(f"N2 Han Viet readings added: {n2_han_viet_added}")
+
+    # Reviewed meanings win over the sources, so a rebuild keeps them.
+    manual = json.loads(MANUAL_MEANINGS_PATH.read_text(encoding='utf-8'))['meanings']
+    wanted = {(row['hiragana'], row['kanji'] or ''): row['meaning'] for row in manual}
+    applied = set()
+    for item in vocab_list:
+        key = (item['hiragana'], item['kanji'] or '')
+        if key in wanted:
+            item['meaning'] = wanted[key]
+            applied.add(key)
+    missing = sorted(set(wanted) - applied)
+    if missing:
+        sys.exit(f"manual_meanings.json: không tìm thấy trong từ điển: {missing}")
+    print(f"Manual meanings applied: {len(applied)}")
+
     # --- Write output SQL ---
     print(f"Writing to {ASSETS_SQL_PATH}...")
     with open(ASSETS_SQL_PATH, 'w', encoding='utf-8', newline='\n') as f:
@@ -2612,6 +2645,7 @@ def main():
 
         f.write("## 3. Tỉ lệ hoàn thiện thông tin từ vựng\n\n")
         f.write(f"- **Hán Việt (`han_viet`)**: {has_hv_cnt:,} / {total_vocab:,} ({has_hv_cnt / total_vocab * 100:.1f}%)\n")
+        f.write(f"- Hán Việt bổ sung từ khoá N2: {n2_han_viet_added}\n")
         f.write(f"- **Từ loại (`word_type`)**: {has_wt_cnt:,} / {total_vocab:,} ({has_wt_cnt / total_vocab * 100:.1f}%)\n")
         f.write(f"- **Câu ví dụ (`example_ja` & `example_vi`)**: {has_ex_cnt:,} / {total_vocab:,} ({has_ex_cnt / total_vocab * 100:.1f}%)\n\n")
 

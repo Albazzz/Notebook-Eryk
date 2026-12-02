@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'app_state.dart';
 import 'models.dart';
+import 'screens/course_screen.dart';
 import 'screens/editor_screen.dart';
 import 'screens/library_screen.dart';
 import 'screens/settings_screen.dart';
@@ -12,6 +13,7 @@ import 'screens/dictionary_screen.dart';
 import 'shared_import_service.dart';
 import 'theme.dart';
 import 'widgets/app_sidebar.dart';
+import 'widgets/course_recap_banner.dart';
 
 class NihongoNotebookApp extends StatefulWidget {
   const NihongoNotebookApp({super.key, required this.state});
@@ -142,7 +144,7 @@ class _AppShell extends StatelessWidget {
         // inherited-widget subtree during a drawer transition can leave stale
         // dependents in debug builds (the `_dependents.isEmpty` assertion).
         // IndexedStack preserves the elements and only changes visibility.
-        final content = IndexedStack(
+        final screens = IndexedStack(
           index: state.destination.index,
           sizing: StackFit.expand,
           children: [
@@ -153,8 +155,20 @@ class _AppShell extends StatelessWidget {
               onSharedFilesDeferred: onSharedFilesDeferred,
             ),
             WeaknessesScreen(state: state),
-            DictionaryScreen(state: state),
+            CourseScreen(
+              state: state,
+              active: state.destination == AppDestination.course,
+            ),
+            DictionaryScreen(dictionary: state.dictionary),
             SettingsScreen(state: state),
+          ],
+        );
+        // The daily N2 reminder sits above whichever screen opens first.
+        final content = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            CourseRecapBanner(state: state),
+            Expanded(child: screens),
           ],
         );
         if (!wide) {

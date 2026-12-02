@@ -15,13 +15,14 @@ import 'package:pdf/pdf.dart' as pdf;
 import 'package:pdf/widgets.dart' as pw;
 
 import '../furigana.dart';
+import '../grammar_lookup.dart';
 import '../app_state.dart';
 import '../models.dart';
 import '../services.dart';
 import '../theme.dart';
 import '../widgets/color_panel.dart';
 import '../widgets/common.dart';
-import '../widgets/mazii_lookup_button.dart';
+import '../widgets/mazii_lookup.dart';
 import '../widgets/ocr_highlight_sheet.dart';
 import '../widgets/page_rendering.dart';
 import '../widgets/quick_check_sheet.dart';
@@ -123,13 +124,10 @@ class _EditorScreenState extends State<EditorScreen>
   final TextEditingController _quickDictionaryController =
       TextEditingController();
   final FocusNode _quickDictionaryFocus = FocusNode();
-  Timer? _quickDictionaryDebounce;
-  List<DictionaryEntry> _quickDictionaryResults = const [];
   bool _quickDictionaryOpen = false;
-  bool _quickDictionaryLoading = false;
+  ({String query, Key key})? _quickMaziiSearch;
   bool _sessionPdfExportRunning = false;
   bool _sessionPdfExportRequested = false;
-  int _quickDictionaryRequestSerial = 0;
   bool _quickDictionaryEditing = false;
   bool _furiganaHidden = false;
 
@@ -191,7 +189,6 @@ class _EditorScreenState extends State<EditorScreen>
     _textEditFocus.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _deleteTemporaryCropIfUnused(widget.state, _latestCropPath);
-    _quickDictionaryDebounce?.cancel();
     _quickDictionaryController.dispose();
     _quickDictionaryFocus.dispose();
     _canvasController.dispose();
@@ -506,11 +503,8 @@ class _EditorScreenState extends State<EditorScreen>
                                   child: _QuickDictionaryCard(
                                     controller: _quickDictionaryController,
                                     focusNode: _quickDictionaryFocus,
-                                    loading: _quickDictionaryLoading,
-                                    results: _quickDictionaryResults,
-                                    onChanged: _onQuickDictionaryChanged,
-                                    onClear: _clearQuickDictionary,
-                                    onSelect: _selectQuickDictionaryEntry,
+                                    maziiSearch: _quickMaziiSearch,
+                                    onSearch: _searchMaziiInQuickDictionary,
                                     onClose: _toggleQuickDictionary,
                                     width: _quickWidth,
                                     height: _quickHeight,
@@ -612,6 +606,7 @@ class _EditorScreenState extends State<EditorScreen>
   }
 
   Widget _buildTopBar() {
+    final compact = MediaQuery.sizeOf(context).width < 540;
     return SizedBox(
       height: 62,
       child: Padding(
@@ -630,39 +625,44 @@ class _EditorScreenState extends State<EditorScreen>
                 tooltip: 'Hiện trang',
               ),
             const SizedBox(width: 4),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      widget.notebook.title,
-                      style: const TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                    if (widget.notebook.isPdf) ...[
-                      const SizedBox(width: 8),
-                      const _TinyBadge(label: 'PDF · Chỉ ghi chú'),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          widget.notebook.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      if (widget.notebook.isPdf && !compact) ...[
+                        const SizedBox(width: 8),
+                        const _TinyBadge(label: 'PDF · Chỉ ghi chú'),
+                      ],
                     ],
-                  ],
-                ),
-                InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: _showJumpToPage,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 2,
-                      horizontal: 3,
-                    ),
-                    child: Text(
-                      'Trang ${widget.state.openPage} · Đã lưu',
-                      style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: _showJumpToPage,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 2,
+                        horizontal: 3,
+                      ),
+                      child: Text(
+                        'Trang ${widget.state.openPage} · Đã lưu',
+                        style: const TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-            const Spacer(),
             IconButton(
               onPressed: _undo,
               icon: const Icon(Icons.undo_rounded),
@@ -673,17 +673,19 @@ class _EditorScreenState extends State<EditorScreen>
               icon: const Icon(Icons.redo_rounded),
               tooltip: 'Làm lại',
             ),
-            const SizedBox(width: 6),
-            IconButton(
-              onPressed: _showNotebookSearch,
-              icon: const Icon(Icons.search_rounded),
-              tooltip: 'Tìm trong vở',
-            ),
-            IconButton(
-              onPressed: _shareNotebook,
-              icon: const Icon(Icons.ios_share_rounded),
-              tooltip: 'Chia sẻ',
-            ),
+            if (!compact) ...[
+              const SizedBox(width: 6),
+              IconButton(
+                onPressed: _showNotebookSearch,
+                icon: const Icon(Icons.search_rounded),
+                tooltip: 'Tìm trong vở',
+              ),
+              IconButton(
+                onPressed: _shareNotebook,
+                icon: const Icon(Icons.ios_share_rounded),
+                tooltip: 'Chia sẻ',
+              ),
+            ],
             PopupMenuButton<String>(
               tooltip: 'Tùy chọn trang',
               icon: const Icon(Icons.more_horiz),
@@ -704,9 +706,20 @@ class _EditorScreenState extends State<EditorScreen>
                     _exportNotebookPdf();
                   case 'paper':
                     unawaited(_showNotebookPaperSettings());
+                  case 'search':
+                    _showNotebookSearch();
+                  case 'share':
+                    _shareNotebook();
                 }
               },
               itemBuilder: (_) => [
+                if (compact) ...[
+                  const PopupMenuItem(
+                    value: 'search',
+                    child: Text('Tìm trong vở'),
+                  ),
+                  const PopupMenuItem(value: 'share', child: Text('Chia sẻ')),
+                ],
                 PopupMenuItem(
                   value: 'hide',
                   child: Text(
@@ -959,7 +972,7 @@ class _EditorScreenState extends State<EditorScreen>
     EditorTool.text => 'Văn bản',
     EditorTool.ruler => 'Thước',
     EditorTool.image => 'Ảnh',
-    EditorTool.dictionary => 'Tra từ ngoại tuyến',
+    EditorTool.dictionary => 'Tra từ trên Mazii',
     EditorTool.quickDictionary => 'Tra từ nhanh',
     EditorTool.furigana => 'Furigana',
     EditorTool.aiDictionary => 'AI Tra từ',
@@ -2460,24 +2473,24 @@ class _EditorScreenState extends State<EditorScreen>
       pendingCropPath = crop.path;
       if (!mounted || requestSerial != _aiRequestSerial) return;
       final previousCrop = _latestCropPath;
-      var recognized = await _recognizeSelectionText(crop.path);
+      final recognized = await _recognizeSelectionText(crop.path);
       if (!mounted || requestSerial != _aiRequestSerial) return;
       _latestCropPath = crop.path;
       pendingCropPath = null;
       _deleteTemporaryCropIfUnused(state, previousCrop, except: crop.path);
       _latestOcrText = recognized;
       if (selectionTool == EditorTool.dictionary) {
-        // Circled a sentence rather than one word: let the learner highlight
-        // the words to look up, the same way as for weak points.
-        final compact = recognized.replaceAll(RegExp(r'\s+'), '');
-        if (compact.length >= 5 &&
-            await widget.state.dictionary.lookupBasic(compact) == null) {
-          if (!mounted || requestSerial != _aiRequestSerial) return;
-          await _finishProcessingAfterOverlay();
-          if (!mounted || requestSerial != _aiRequestSerial) return;
+        final text = recognized.split('\n\nLưu ý OCR:').first.trim();
+        if (text.isEmpty) {
+          throw const FormatException('Không nhận ra chữ trong vùng tô.');
+        }
+        var terms = [text];
+        setState(() => processing = false);
+        // Long or multiline selections can contain several words to look up.
+        if (text.contains('\n') || text.characters.length > 24) {
           final picked = await showOcrHighlightSheet(
             context,
-            ocrText: recognized,
+            ocrText: text,
             previewImagePath: crop.path,
             forLookup: true,
           );
@@ -2486,25 +2499,17 @@ class _EditorScreenState extends State<EditorScreen>
             completed = true;
             return;
           }
-          if (picked.terms.isNotEmpty) {
-            await _openQuickDictionaryForTerms(picked.terms);
-            completed = true;
-            return;
-          }
-          recognized = picked.text;
+          terms = picked.terms.isEmpty ? [picked.text] : picked.terms;
         }
-        var entry = await widget.state.dictionary.lookupNormalized(recognized);
-        // A tiny crop can be difficult for on-device OCR. Only after the
-        // deterministic dictionary lookup misses do we spend time on the
-        // optional Vision model, then try the local dictionary once more.
-        if (entry == null && _canUseAiVision) {
-          recognized = await _recognizeWithAiVision(crop.path);
-          entry = await widget.state.dictionary.lookupNormalized(recognized);
-        }
-        if (!mounted || requestSerial != _aiRequestSerial) return;
-        // Show the OCR text in the editable lookup panel with its results, so
-        // a misread character can be fixed by typing instead of re-circling.
-        await _openQuickDictionaryWith(recognized, best: entry);
+        await showMaziiLookup(
+          context,
+          terms,
+          belowDictionary: _OfflineGrammarResults(
+            matches: GrammarRepository.load().then(
+              (entries) => findInText(text, entries),
+            ),
+          ),
+        );
         completed = true;
       } else if (selectionTool == EditorTool.aiDictionary) {
         final response = await widget.state.aiService.complete(
@@ -2947,7 +2952,7 @@ class _EditorScreenState extends State<EditorScreen>
 
   Future<void> _askMoreAboutResult() async {
     final current = result;
-    if (current == null || current.dictionaryEntry != null || _askingFollowUp) {
+    if (current == null || _askingFollowUp) {
       return;
     }
     var draft = '';
@@ -3676,148 +3681,9 @@ class _EditorScreenState extends State<EditorScreen>
     }
   }
 
-  /// Mở bảng Tra từ nhanh với [text] (thường là OCR vùng vừa tô) đã điền
-  /// sẵn và đã tra; [best] là kết quả khớp nhất, đưa lên đầu danh sách.
-  Future<void> _openQuickDictionaryWith(
-    String text, {
-    DictionaryEntry? best,
-  }) async {
-    final query = text
-        .split('\n\nLưu ý OCR:')
-        .first
-        .replaceAll(RegExp(r'\s+'), '');
-    _quickDictionaryDebounce?.cancel();
-    _quickDictionaryController.text = query;
-    setState(() {
-      _quickDictionaryOpen = true;
-      _quickDictionaryLoading = query.isNotEmpty;
-      _quickDictionaryResults = best == null ? const [] : [best];
-      error = null;
-    });
-    if (query.isEmpty) return;
-    await _searchQuickDictionary(query, best: best);
-  }
-
-  /// Tra các từ người học vừa tô, mỗi từ một kết quả khớp nhất.
-  Future<void> _openQuickDictionaryForTerms(List<String> terms) async {
-    final dictionary = widget.state.dictionary;
-    if (terms.length == 1) {
-      final best = await dictionary.lookupBasic(terms.first);
-      if (mounted) await _openQuickDictionaryWith(terms.first, best: best);
-      return;
-    }
-    _quickDictionaryDebounce?.cancel();
-    final serial = ++_quickDictionaryRequestSerial;
-    _quickDictionaryController.text = terms.join('、');
-    setState(() {
-      _quickDictionaryOpen = true;
-      _quickDictionaryLoading = true;
-      _quickDictionaryResults = const [];
-      error = null;
-    });
-    final entries = <DictionaryEntry>[];
-    final missing = <String>[];
-    try {
-      for (final term in terms) {
-        final entry =
-            await dictionary.lookupBasic(term) ??
-            (await dictionary.search(term, limit: 1)).firstOrNull;
-        if (entry == null) {
-          missing.add(term);
-        } else if (!entries.any(
-          (other) => other.word == entry.word && other.reading == entry.reading,
-        )) {
-          entries.add(entry);
-        }
-      }
-    } catch (exception) {
-      if (!mounted || serial != _quickDictionaryRequestSerial) return;
-      setState(() {
-        _quickDictionaryLoading = false;
-        error = _friendlyError(exception);
-      });
-      return;
-    }
-    if (!mounted || serial != _quickDictionaryRequestSerial) return;
-    setState(() {
-      _quickDictionaryResults = entries;
-      _quickDictionaryLoading = false;
-    });
-    if (missing.isNotEmpty) {
-      showAppSnack(context, 'Không có trong từ điển: ${missing.join('、')}');
-    }
-  }
-
-  void _onQuickDictionaryChanged(String value) {
-    _quickDictionaryDebounce?.cancel();
-    final query = value.trim();
-    if (query.isEmpty) {
-      ++_quickDictionaryRequestSerial;
-      setState(() {
-        _quickDictionaryLoading = false;
-        _quickDictionaryResults = const [];
-      });
-      return;
-    }
-    setState(() => _quickDictionaryLoading = true);
-    _quickDictionaryDebounce = Timer(
-      const Duration(milliseconds: 220),
-      () => _searchQuickDictionary(query),
-    );
-  }
-
-  Future<void> _searchQuickDictionary(
-    String query, {
-    DictionaryEntry? best,
-  }) async {
-    final serial = ++_quickDictionaryRequestSerial;
-    try {
-      final dictionary = widget.state.dictionary;
-      final found = await dictionary.search(query, limit: 20);
-      // Exact matches first: LIKE search returns rows in table order.
-      final exact = best ?? await dictionary.lookupBasic(query);
-      final entries = [
-        ?exact,
-        ...found.where(
-          (entry) =>
-              exact == null ||
-              entry.word != exact.word ||
-              entry.reading != exact.reading,
-        ),
-      ];
-      if (!mounted || serial != _quickDictionaryRequestSerial) return;
-      setState(() {
-        _quickDictionaryResults = entries;
-        _quickDictionaryLoading = false;
-      });
-    } catch (exception) {
-      if (!mounted || serial != _quickDictionaryRequestSerial) return;
-      setState(() {
-        _quickDictionaryResults = const [];
-        _quickDictionaryLoading = false;
-        error = _friendlyError(exception);
-      });
-    }
-  }
-
-  void _clearQuickDictionary() {
-    _quickDictionaryController.clear();
-    _onQuickDictionaryChanged('');
-    _quickDictionaryFocus.requestFocus();
-  }
-
-  Future<void> _selectQuickDictionaryEntry(DictionaryEntry entry) async {
+  void _searchMaziiInQuickDictionary(String query) {
     _quickDictionaryFocus.unfocus();
-    final kanji = await widget.state.dictionary.kanjiIn(entry.word);
-    if (!mounted) return;
-    setState(() {
-      result = _SmartResult.dictionary(entry, kanji: kanji);
-      _quickDictionaryOpen = false;
-      // Stay on the lookup tool after a circled lookup so the next word can
-      // be circled right away; the toolbar quick lookup returns to the pen.
-      if (tool != EditorTool.dictionary) tool = EditorTool.pen;
-      error = null;
-    });
+    setState(() => _quickMaziiSearch = (query: query, key: UniqueKey()));
   }
 
   Future<void> _showAiRequired(EditorTool requestedTool) async {
@@ -3827,7 +3693,7 @@ class _EditorScreenState extends State<EditorScreen>
         icon: const Icon(Icons.lock_outline_rounded, color: AppColors.explain),
         title: const Text('Chưa thiết lập AI'),
         content: const Text(
-          'Chỉ công cụ AI cần API key. Bút, Highlight, PDF và Tra từ ngoại tuyến vẫn dùng bình thường.',
+          'Chỉ công cụ AI cần API key. Bút, Highlight, PDF và tra Mazii vẫn dùng bình thường.',
         ),
         actions: [
           TextButton(
@@ -6035,49 +5901,55 @@ class _Ruler extends StatelessWidget {
   );
 }
 
+class _OfflineGrammarResults extends StatelessWidget {
+  const _OfflineGrammarResults({required this.matches});
+
+  final Future<List<GrammarEntry>> matches;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<GrammarEntry>>(
+    future: matches,
+    builder: (context, snapshot) {
+      final entries = snapshot.data;
+      if (entries == null || entries.isEmpty) return const SizedBox.shrink();
+      final styles = Theme.of(context).textTheme;
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 190),
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+          children: [
+            const Divider(),
+            Text('Ngữ pháp', style: styles.titleMedium),
+            for (final entry in entries)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(entry.pattern, style: styles.titleSmall),
+                    Text(entry.meaning),
+                    if (entry.examples.firstOrNull case final example?) ...[
+                      if (example.ja.isNotEmpty) Text(example.ja),
+                      if (example.vi.isNotEmpty) Text(example.vi),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
 class _SmartResult {
   const _SmartResult({
     required this.title,
     required this.source,
     required this.body,
-    this.dictionaryEntry,
     this.followUps = const [],
   });
-  factory _SmartResult.dictionary(
-    DictionaryEntry entry, {
-    List<KanjiEntry> kanji = const [],
-  }) {
-    final sections = <String>[
-      if (entry.partOfSpeech.trim().isNotEmpty) entry.partOfSpeech.trim(),
-      if (entry.hanViet.trim().isNotEmpty) 'Hán Việt: ${entry.hanViet.trim()}',
-      entry.meaning.trim(),
-      if (entry.example.trim().isNotEmpty)
-        [
-          'Ví dụ',
-          entry.example.trim(),
-          if (entry.exampleMeaning.trim().isNotEmpty)
-            entry.exampleMeaning.trim(),
-        ].join('\n'),
-      if (kanji.isNotEmpty)
-        [
-          'Kanji',
-          for (final item in kanji)
-            [
-              item.character,
-              if (item.hanViet.isNotEmpty) item.hanViet,
-              if (item.onReading.isNotEmpty) 'On ${item.onReading}',
-              if (item.kunReading.isNotEmpty) 'Kun ${item.kunReading}',
-              if (item.meaning.isNotEmpty) item.meaning,
-            ].join(' · '),
-        ].join('\n'),
-    ];
-    return _SmartResult(
-      title: entry.word,
-      source: entry.reading,
-      body: sections.join('\n\n'),
-      dictionaryEntry: entry,
-    );
-  }
   factory _SmartResult.ai({
     required EditorTool tool,
     required String source,
@@ -6094,14 +5966,12 @@ class _SmartResult {
   final String title;
   final String source;
   final String body;
-  final DictionaryEntry? dictionaryEntry;
   final List<({String question, String answer})> followUps;
 
   _SmartResult withFollowUp(String question, String answer) => _SmartResult(
     title: title,
     source: source,
     body: body,
-    dictionaryEntry: dictionaryEntry,
     followUps: [...followUps, (question: question, answer: answer)],
   );
   String get shortBody =>
@@ -6112,11 +5982,8 @@ class _QuickDictionaryCard extends StatelessWidget {
   const _QuickDictionaryCard({
     required this.controller,
     required this.focusNode,
-    required this.loading,
-    required this.results,
-    required this.onChanged,
-    required this.onClear,
-    required this.onSelect,
+    required this.maziiSearch,
+    required this.onSearch,
     required this.onClose,
     required this.width,
     required this.height,
@@ -6130,11 +5997,8 @@ class _QuickDictionaryCard extends StatelessWidget {
 
   final TextEditingController controller;
   final FocusNode focusNode;
-  final bool loading;
-  final List<DictionaryEntry> results;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onClear;
-  final ValueChanged<DictionaryEntry> onSelect;
+  final ({String query, Key key})? maziiSearch;
+  final ValueChanged<String> onSearch;
   final VoidCallback onClose;
   final double width;
   final double height;
@@ -6147,7 +6011,6 @@ class _QuickDictionaryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final query = controller.text.trim();
     final screen = MediaQuery.sizeOf(context);
     final cardWidth = math
         .min(width, math.max(220, screen.width - 32))
@@ -6215,97 +6078,15 @@ class _QuickDictionaryCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Kana · Kanji · Hán Việt · nghĩa tiếng Việt',
-                          style: TextStyle(fontSize: 11, color: Colors.grey),
-                        ),
-                      ),
-                      MaziiLookupButton(query: query),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
+                  MaziiSearchField(
                     controller: controller,
                     focusNode: focusNode,
-                    onChanged: onChanged,
-                    textInputAction: TextInputAction.search,
-                    decoration: InputDecoration(
-                      hintText: 'Ví dụ: 食べる, たべる, ăn...',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: loading
-                          ? const Padding(
-                              padding: EdgeInsets.all(14),
-                              child: SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                            )
-                          : query.isEmpty
-                          ? null
-                          : IconButton(
-                              onPressed: onClear,
-                              icon: const Icon(Icons.close_rounded),
-                              tooltip: 'Xóa từ khóa',
-                            ),
-                    ),
+                    onSearch: onSearch,
                   ),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: query.isEmpty
-                        ? const _QuickDictionaryMessage(
-                            icon: Icons.keyboard_alt_outlined,
-                            message:
-                                'Gõ từ cần tra để tìm trong kho ngoại tuyến.',
-                          )
-                        : !loading && results.isEmpty
-                        ? const _QuickDictionaryMessage(
-                            icon: Icons.search_off_rounded,
-                            message: 'Không tìm thấy từ phù hợp.',
-                          )
-                        : ListView.separated(
-                            itemCount: results.length,
-                            separatorBuilder: (_, _) =>
-                                const Divider(height: 1),
-                            itemBuilder: (context, index) {
-                              final entry = results[index];
-                              return ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                  vertical: 3,
-                                ),
-                                onTap: () => onSelect(entry),
-                                title: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        '${entry.word}【${entry.reading}】',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                    if (entry.level.isNotEmpty)
-                                      _TinyBadge(label: entry.level),
-                                  ],
-                                ),
-                                subtitle: Text(
-                                  entry.meaning,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                trailing: const Icon(
-                                  Icons.chevron_right_rounded,
-                                ),
-                              );
-                            },
-                          ),
-                  ),
+                  if (maziiSearch case final search?) ...[
+                    const SizedBox(height: 8),
+                    Expanded(child: MaziiLookupView(key: search.key, query: search.query)),
+                  ],
                 ],
               ),
             ),
@@ -6324,33 +6105,6 @@ class _QuickDictionaryCard extends StatelessWidget {
       ),
     );
   }
-}
-
-class _QuickDictionaryMessage extends StatelessWidget {
-  const _QuickDictionaryMessage({required this.icon, required this.message});
-  final IconData icon;
-  final String message;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 36, color: Colors.grey),
-          const SizedBox(height: 10),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
 }
 
 class _ResultCard extends StatelessWidget {
@@ -6408,12 +6162,7 @@ class _ResultCard extends StatelessWidget {
               minHeight: cardHeight,
               maxHeight: cardHeight,
             ),
-            padding: EdgeInsets.fromLTRB(
-              20,
-              20,
-              20,
-              result.dictionaryEntry == null ? 64 : 20,
-            ),
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 64),
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.surface,
               borderRadius: BorderRadius.circular(20),
@@ -6438,14 +6187,7 @@ class _ResultCard extends StatelessWidget {
                             color: Colors.grey,
                           ),
                           const SizedBox(width: 5),
-                          Icon(
-                            result.dictionaryEntry == null
-                                ? Icons.auto_awesome
-                                : Icons.menu_book_outlined,
-                            color: result.dictionaryEntry == null
-                                ? AppColors.explain
-                                : AppColors.dictionary,
-                          ),
+                          const Icon(Icons.auto_awesome, color: AppColors.explain),
                           const SizedBox(width: 9),
                           Expanded(
                             child: Text(
@@ -6487,22 +6229,9 @@ class _ResultCard extends StatelessWidget {
                       style: TextStyle(fontSize: 10, color: Colors.grey),
                     ),
                   ),
-                  if (result.dictionaryEntry != null)
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        const _TinyBadge(label: 'Từ điển ngoại tuyến'),
-                        if (result.dictionaryEntry!.level.isNotEmpty)
-                          _TinyBadge(
-                            label: 'JLPT ${result.dictionaryEntry!.level}',
-                          ),
-                      ],
-                    ),
-                  if (result.dictionaryEntry != null || showOcr) ...[
+                  if (showOcr) ...[
                     const SizedBox(height: 12),
-                    if (result.dictionaryEntry == null)
-                      const Text(
+                    const Text(
                         'NỘI DUNG OCR',
                         style: TextStyle(
                           fontSize: 10,
@@ -6514,7 +6243,7 @@ class _ResultCard extends StatelessWidget {
                     Text(
                       result.source,
                       style: TextStyle(
-                        fontSize: result.dictionaryEntry != null ? 18 : 13,
+                        fontSize: 13,
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                         height: 1.55,
                       ),
@@ -6547,61 +6276,6 @@ class _ResultCard extends StatelessWidget {
                         ],
                       ),
                     ),
-                  if (result.dictionaryEntry case final entry?
-                      when entry.similarEntries.isNotEmpty) ...[
-                    const SizedBox(height: 18),
-                    Text(
-                      'Gợi ý gần nghĩa',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ...entry.similarEntries.map(
-                      (similar) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      '${similar.word}【${similar.reading}】',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  if (similar.level.isNotEmpty)
-                                    _TinyBadge(label: similar.level),
-                                ],
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                similar.meaning,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 18),
                   Wrap(
                     spacing: 8,
@@ -6617,8 +6291,6 @@ class _ResultCard extends StatelessWidget {
                         icon: const Icon(Icons.bookmark_add_outlined, size: 18),
                         label: const Text('Điểm yếu'),
                       ),
-                      if (result.dictionaryEntry case final entry?)
-                        MaziiLookupButton(query: entry.word),
                       TextButton(
                         onPressed: () {
                           Clipboard.setData(ClipboardData(text: result.body));
@@ -6632,8 +6304,7 @@ class _ResultCard extends StatelessWidget {
               ),
             ),
           ),
-          if (result.dictionaryEntry == null)
-            Positioned(
+          Positioned(
               bottom: 10,
               left: 20,
               right: 20,

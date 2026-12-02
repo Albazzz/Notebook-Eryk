@@ -50,3 +50,12 @@ app.*.map.json
 
 # Prompt và công cụ kiểm tra cho Antigravity (không đưa lên git)
 /mcp/
+
+# Build / log sinh ra khi chạy
+/android/build/
+/build/
+/coverage/
+/out/
+*.ips
+hs_err_pid*.log
+replay_pid*.log

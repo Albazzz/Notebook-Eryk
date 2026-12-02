@@ -21,6 +21,7 @@ class ReviewScheduler {
   void apply(WeakPoint point, ReviewRating rating, {DateTime? now}) {
     final reviewedAt = now ?? DateTime.now();
     final days = _nextIntervalDays(point, rating);
+    if (point.isNewCard) point.firstReviewedAt ??= reviewedAt;
     switch (rating) {
       case ReviewRating.again:
         point.needsRevisit = true;

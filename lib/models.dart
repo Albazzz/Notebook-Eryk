@@ -1,6 +1,6 @@
 import 'dart:ui';
 
-enum AppDestination { library, weaknesses, dictionary, settings }
+enum AppDestination { library, weaknesses, course, dictionary, settings }
 
 enum EditorTool {
   pen,
@@ -698,6 +698,7 @@ class WeakPoint {
     this.reps = 0,
     this.lapses = 0,
     this.lastReviewedAt,
+    this.firstReviewedAt,
     this.needsRevisit = false,
     this.formatVersion = 0,
   });
@@ -755,6 +756,10 @@ class WeakPoint {
   int reps;
   int lapses;
   DateTime? lastReviewedAt;
+
+  /// Lần ôn đầu tiên của thẻ (null với thẻ chưa ôn, hoặc thẻ đã ôn trước khi
+  /// app ghi trường này). Dùng để đếm "từ mới hôm nay" của khoá N2.
+  DateTime? firstReviewedAt;
   bool needsRevisit;
 
   bool get isNewCard => lastReviewedAt == null;
@@ -792,6 +797,7 @@ class WeakPoint {
     'reps': reps,
     'lapses': lapses,
     'lastReviewedAt': lastReviewedAt?.toIso8601String(),
+    'firstReviewedAt': firstReviewedAt?.toIso8601String(),
     'needsRevisit': needsRevisit,
     'formatVersion': formatVersion,
   };
@@ -837,6 +843,7 @@ class WeakPoint {
       reps: (json['reps'] as num?)?.toInt() ?? 0,
       lapses: (json['lapses'] as num?)?.toInt() ?? 0,
       lastReviewedAt: date('lastReviewedAt'),
+      firstReviewedAt: date('firstReviewedAt'),
       needsRevisit: json['needsRevisit'] == true,
       formatVersion: (json['formatVersion'] as num?)?.toInt() ?? 0,
     );
